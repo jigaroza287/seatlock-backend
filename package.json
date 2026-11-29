@@ -25,7 +25,8 @@
     "db:up": "docker compose up -d db",
     "db:migrate": "prisma migrate deploy",
     "db:seed": "prisma db execute --file sql/seed.sql",
-    "db:seed:large": "docker compose exec -T db psql -U seatlock -d seatlock_perf -v ON_ERROR_STOP=1 -f - < sql/seed-large.sql"
+    "db:seed:large": "docker compose exec -T db psql -U seatlock -d seatlock_perf -v ON_ERROR_STOP=1 -f - < sql/seed-large.sql",
+    "check:all": "pnpm typecheck && pnpm lint && pnpm test && pnpm test:int"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

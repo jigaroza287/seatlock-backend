@@ -15,4 +15,5 @@ const adapter = new PrismaPg({
   connectionTimeoutMillis: 5_000,
 });
 
-export const prisma = new PrismaClient({ adapter, log: env.LOG_QUERIES ? ['query'] : [] });
+export const prisma = new PrismaClient({ adapter, log: [{ emit: 'event', level: 'query' }] });
+if (env.LOG_QUERIES) prisma.$on('query', (e) => console.log(e.query));
