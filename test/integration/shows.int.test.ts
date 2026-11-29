@@ -9,11 +9,15 @@ import type {
   Show,
   ShowListingRow,
 } from '../../src/modules/shows/shows.type.js';
+import { createQueryCounter } from './query-counter.js';
 
 // Real app, real database. Covers what the mocked route tests can't: constraints, queries, persistence.
 
 const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const missingId = '019a0000-0000-7000-8000-000000000999';
+
+// Once per file: Prisma's $on has no "off". Tests reset it after their setup, right before the request.
+const queryCounter = createQueryCounter();
 
 // Parent rows are setup, not under test, so they go straight through Prisma.
 async function createEventId(title = eventInput.title): Promise<string> {
@@ -494,6 +498,16 @@ describe('shows integration', () => {
       expect(rows[1]?.seats.map((seat) => seat.seatNumber)).toEqual([2, 10]);
     });
 
+    // One statement for the whole map: the 404 comes from an empty result, not a separate lookup.
+    // toHaveLength on the list prints the statements when it fails.
+    it('loads the seat map in exactly one query', async () => {
+      queryCounter.reset();
+
+      await getSeatMap();
+
+      expect(queryCounter.queries()).toHaveLength(1);
+    });
+
     it('returns 404 when the show does not exist', async () => {
       const res = await request(app).get(`/api/shows/${missingId}/seats`);
 
@@ -610,6 +624,38 @@ describe('shows integration', () => {
 
       expect(res.status).toBe(404);
       expect(res.body).toMatchObject({ error: { code: 'EVENT_NOT_FOUND' } });
+    });
+
+    async function countListingQueries(expectedShows: number): Promise<number> {
+      queryCounter.reset();
+      const res = await request(app).get(`/api/events/${eventId}/shows`);
+      expect(listingOf(res.body)).toHaveLength(expectedShows);
+      return queryCounter.count();
+    }
+
+    // 1: the event exists check, 2: the page with seat counts, 3: the total.
+    // Exact count: an upper bound would still pass if the event check were dropped.
+    it('lists shows in exactly three queries', async () => {
+      queryCounter.reset();
+
+      const res = await request(app).get(`/api/events/${eventId}/shows`);
+
+      expect(res.status).toBe(200);
+      expect(queryCounter.queries()).toHaveLength(3);
+    });
+
+    // An N+1 grows with the rows. A count that stays flat from 2 to 10 shows proves there isn't one.
+    it('makes the same number of queries with 10 shows as with 2', async () => {
+      const withTwo = await countListingQueries(2);
+
+      // Dec 4 to 11 on Screen 1, one per day, so none overlap the setup shows.
+      for (let day = 4; day <= 11; day++) {
+        await createShow({ startsAt: `2026-12-${String(day).padStart(2, '0')}T14:30:00.000Z` });
+      }
+      const withTen = await countListingQueries(10);
+
+      expect(withTen).toBe(withTwo);
+      expect(withTen).toBe(3);
     });
   });
 
