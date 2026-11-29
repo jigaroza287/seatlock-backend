@@ -75,6 +75,25 @@ DATABASE_URL=postgresql://seatlock:<password>@localhost:5433/seatlock_test
 
 Integration tests apply migrations and truncate data tables before each test. They refuse to run unless the database name ends in `_test`.
 
+## Query plan practice (large seed)
+
+`pnpm db:seed:large` loads `sql/seed-large.sql` (600,000 show seats) into a separate `seatlock_perf` database, so `EXPLAIN` shows real plans. It wipes that database's data on every run and never touches `seatlock`.
+
+**One-time setup:**
+
+```bash
+docker compose exec db createdb -U seatlock seatlock_perf
+DATABASE_URL=postgresql://seatlock:<password>@localhost:5433/seatlock_perf pnpm db:migrate
+```
+
+After a new migration, run the second line again.
+
+Then load or reload the data:
+
+```bash
+pnpm db:seed:large
+```
+
 ## Scripts
 
 | Script                              | Does                                                          |
@@ -85,6 +104,7 @@ Integration tests apply migrations and truncate data tables before each test. Th
 | `db:up`                             | Start Postgres                                                |
 | `db:migrate`                        | Apply pending migrations (never resets)                       |
 | `db:seed`                           | Load sample data from `sql/seed.sql`                          |
+| `db:seed:large`                     | Load `sql/seed-large.sql` into `seatlock_perf`                |
 | `db:generate`                       | Regenerate the Prisma client after schema changes             |
 
 ## API
