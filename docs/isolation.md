@@ -139,3 +139,144 @@ WHERE
 - A SELECT that says "available" is not a promise. Another transaction can take the seat between the read and the write.
 - Put the precondition in the UPDATE's WHERE and check the affected row count. `0` means someone else won: return 409.
 - Never decide in application code from an earlier read and then write unconditionally. That is Lab 2.
+
+## Part 2: Stronger isolation levels
+
+Same two terminals. These labs rerun the same races under `REPEATABLE READ` and `SERIALIZABLE`, and add a rule that spans more than one row.
+
+**The rule:** a customer may hold at most 2 seats per show. Each transaction counts Alice's seats and books only if the count is below 2.
+
+### Setup
+
+```sql
+-- Seat ids for A1, A2, A3 (they differ per database)
+SELECT
+  seat_number,
+  id
+FROM
+  seats
+WHERE
+  screen_id = (
+    SELECT
+      screen_id
+    FROM
+      shows
+    WHERE
+      id = '01900000-0000-7000-8000-000000000401'
+  )
+  AND row_label = 'A'
+  AND seat_number IN (1, 2, 3)
+ORDER BY
+  seat_number;
+
+-- Three bookings, all for Alice: <b1>, <b2>, <b3>
+INSERT INTO
+  bookings (show_id, customer_ref, total_minor)
+VALUES
+  (
+    '01900000-0000-7000-8000-000000000401',
+    'alice',
+    0
+  ),
+  (
+    '01900000-0000-7000-8000-000000000401',
+    'alice',
+    0
+  ),
+  (
+    '01900000-0000-7000-8000-000000000401',
+    'alice',
+    0
+  ) RETURNING id;
+
+-- Alice already holds A1 (autocommit)
+UPDATE show_seats
+SET
+  status = 'booked',
+  booking_id = '<b1>'
+WHERE
+  show_id = '01900000-0000-7000-8000-000000000401'
+  AND seat_id = '<A1>';
+
+-- Count: seats Alice holds for this show
+SELECT
+  count(*)
+FROM
+  show_seats ss
+  JOIN bookings b ON b.id = ss.booking_id
+WHERE
+  ss.show_id = '01900000-0000-7000-8000-000000000401'
+  AND b.customer_ref = 'alice'
+  AND ss.status IN ('reserved', 'booked');
+
+-- Reset A2 and A3 between labs
+UPDATE show_seats
+SET
+  status = 'available',
+  booking_id = NULL,
+  held_until = NULL
+WHERE
+  show_id = '01900000-0000-7000-8000-000000000401'
+  AND seat_id IN ('<A2>', '<A3>');
+```
+
+After an error inside a transaction the prompt shows `seatlock=!#`: the transaction is aborted and every statement fails until `ROLLBACK;`.
+
+## Lab 4: Lost update under Repeatable Read
+
+Reset A2, then repeat Lab 2 on A2 (plain UPDATE, no status condition), with both transactions started by `BEGIN ISOLATION LEVEL REPEATABLE READ;`.
+
+| Step | Terminal A          | Terminal B                                                               |
+| ---- | ------------------- | ------------------------------------------------------------------------ |
+| 1    | `BEGIN ...;` + Read |                                                                          |
+| 2    |                     | `BEGIN ...;` + Read                                                      |
+| 3    | Book A2 with `<b2>` |                                                                          |
+| 4    |                     | Book A2 with `<b3>`: **hangs**                                           |
+| 5    | `COMMIT;`           | B unblocks: `ERROR: could not serialize access due to concurrent update` |
+| 6    |                     | Prompt `seatlock=!#`, then `ROLLBACK;`                                   |
+
+**Saw:** B waited as in Lab 2, but instead of overwriting it failed with SQLSTATE `40001`. A2 keeps `<b2>`.
+
+**Why:** Repeatable Read keeps one snapshot for the whole transaction, so when B finds the row changed by a transaction that committed after B's snapshot, it can't re-read the row and must abort instead.
+
+**Bonus:** Lab 1 under `BEGIN ISOLATION LEVEL REPEATABLE READ;`. The second read returned the same answer as the first. The snapshot is taken at the first statement and held until `COMMIT`.
+
+## Lab 5: Write skew under Repeatable Read
+
+Reset A2 and A3 first.
+
+| Step | Terminal A                                             | Terminal B                                    |
+| ---- | ------------------------------------------------------ | --------------------------------------------- |
+| 1    | `BEGIN ISOLATION LEVEL REPEATABLE READ;` + count → `1` |                                               |
+| 2    |                                                        | Same + count → `1`                            |
+| 3    | Book A2 with `<b2>`                                    |                                               |
+| 4    |                                                        | Book A3 with `<b3>`: no wait, a different row |
+| 5    | `COMMIT;`                                              | `COMMIT;`                                     |
+
+**Saw:** both commits succeeded. Count afterwards: `3`. Each transaction followed the rule, and the rule is still broken.
+
+**Why:** the two transactions wrote different rows, so there was no row lock and no write conflict to detect; each decided from a snapshot that didn't include the other's seat.
+
+## Lab 6: Write skew under Serializable
+
+Reset A2 and A3, then repeat Lab 5 with `BEGIN ISOLATION LEVEL SERIALIZABLE;` in both terminals.
+
+| Step | Terminal A                                          | Terminal B                           |
+| ---- | --------------------------------------------------- | ------------------------------------ |
+| 1    | `BEGIN ISOLATION LEVEL SERIALIZABLE;` + count → `1` |                                      |
+| 2    |                                                     | Same + count → `1`                   |
+| 3    | Book A2 with `<b2>`                                 |                                      |
+| 4    |                                                     | Book A3 with `<b3>`                  |
+| 5    | `COMMIT;`                                           | `COMMIT;` → **`40001`**, rolled back |
+
+**Saw:** both UPDATEs ran without waiting or errors. A committed. B failed at `COMMIT` with `ERROR: could not serialize access due to read/write dependencies among transactions` (SQLSTATE `40001`). A failed COMMIT ends the transaction itself, so no `ROLLBACK;` is needed. Count afterwards: `2`. The rule held.
+
+**Why:** Serializable also tracks what each transaction read; each one read rows the other then changed, Postgres saw that no serial order could produce this result, and aborted one of them.
+
+## Summary
+
+| Level           | Anomalies seen in these labs                                                                 | Cost                                                                                                                                       |
+| --------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Read Committed  | Non-repeatable read (Lab 1), lost update (Lab 2)                                             | Postgres default, no extra errors. The app must guard every write itself: conditional UPDATE (Lab 3) or row locks.                         |
+| Repeatable Read | Write skew (Lab 5). Blocked: non-repeatable read (bonus), lost update became `40001` (Lab 4) | Concurrent writes to the same row fail with `40001`, so the app must catch it and retry the whole transaction.                             |
+| Serializable    | None (Lab 6)                                                                                 | More `40001` failures, including some false positives, plus overhead for tracking reads. Every transaction must be retryable from scratch. |
