@@ -2,6 +2,7 @@ import { prisma } from '../../db/prisma.js';
 import { Prisma, type PrismaClient, type Show as ShowRow } from '../../generated/prisma/client.js';
 import { AppError } from '../../shared/app-error.js';
 import { isRecordNotFound, toAppError } from '../../shared/prisma-error.js';
+import { isSeatAvailable } from '../../shared/sql/seat-availability.js';
 import type {
   CreateShowInput,
   IShowRepository,
@@ -35,13 +36,6 @@ function toEndsAt(startsAt: Date, durationMins: number): Date {
 }
 
 type DurationRow = { durationMins: number };
-
-// Whether a show seat can be picked: free, or reserved with an expired hold. Used by the seat map
-// and the event show listing so their counts can never disagree. Expects show_seats aliased as ss.
-// Wrapped in parentheses so `... AND ${isSeatAvailable}` can't bind to the first OR branch only.
-const isSeatAvailable = Prisma.sql`(
-  ss.status = 'available' OR (ss.status = 'reserved' AND ss.held_until < now())
-)`;
 
 type SeatMapDbRow = {
   id: string;

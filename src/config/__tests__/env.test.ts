@@ -3,7 +3,12 @@ import { envSchema } from '../env.js';
 
 describe('envSchema', () => {
   it('applies the defaults when nothing is set', () => {
-    expect(envSchema.parse({})).toEqual({ BOOKING_HOLD_MINUTES: 10, LOG_QUERIES: false });
+    expect(envSchema.parse({})).toEqual({
+      BOOKING_HOLD_MINUTES: 10,
+      LOG_QUERIES: false,
+      BOOKING_STRATEGY: 'naive',
+      BOOKING_RACE_DELAY_MS: 0,
+    });
   });
 
   it('coerces BOOKING_HOLD_MINUTES from a string', () => {
@@ -31,5 +36,34 @@ describe('envSchema', () => {
 
     expect(result.success).toBe(false);
     expect(result.error?.issues[0]?.path).toEqual(['LOG_QUERIES']);
+  });
+
+  it('accepts BOOKING_STRATEGY "naive"', () => {
+    expect(envSchema.parse({ BOOKING_STRATEGY: 'naive' })).toMatchObject({
+      BOOKING_STRATEGY: 'naive',
+    });
+  });
+
+  it('rejects an unknown BOOKING_STRATEGY', () => {
+    const result = envSchema.safeParse({ BOOKING_STRATEGY: 'optimistic' });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(['BOOKING_STRATEGY']);
+  });
+
+  it.each([
+    { value: '0', expected: 0 },
+    { value: '5000', expected: 5000 },
+  ])('coerces BOOKING_RACE_DELAY_MS "$value" to $expected', ({ value, expected }) => {
+    expect(envSchema.parse({ BOOKING_RACE_DELAY_MS: value })).toMatchObject({
+      BOOKING_RACE_DELAY_MS: expected,
+    });
+  });
+
+  it.each(['-1', '5001', '1.5', 'abc'])('rejects BOOKING_RACE_DELAY_MS "%s"', (value) => {
+    const result = envSchema.safeParse({ BOOKING_RACE_DELAY_MS: value });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(['BOOKING_RACE_DELAY_MS']);
   });
 });

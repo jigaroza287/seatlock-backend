@@ -55,15 +55,15 @@ Every list endpoint accepts these, plus its own filters.
 
 ### Error codes
 
-| HTTP | Code                    | When                                                                                                            |
-| ---- | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
-| 400  | `VALIDATION_ERROR`      | Invalid body, query, path id or malformed JSON; missing referenced id                                           |
-| 404  | `<ENTITY>_NOT_FOUND`    | Resource or parent resource does not exist                                                                      |
-| 404  | `ROUTE_NOT_FOUND`       | No route matches the method and path                                                                            |
-| 409  | `<ENTITY>_CONFLICT`     | Unique constraint hit, shows would overlap, show on a screen with no seats, or delete blocked by dependent rows |
-| 500  | `INTERNAL_SERVER_ERROR` | Unexpected error                                                                                                |
+| HTTP | Code                    | When                                                                                                                                     |
+| ---- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 400  | `VALIDATION_ERROR`      | Invalid body, query, path id or malformed JSON; missing referenced id                                                                    |
+| 404  | `<ENTITY>_NOT_FOUND`    | Resource or parent resource does not exist                                                                                               |
+| 404  | `ROUTE_NOT_FOUND`       | No route matches the method and path                                                                                                     |
+| 409  | `<ENTITY>_CONFLICT`     | Unique constraint hit, shows would overlap, show on a screen with no seats, delete blocked by dependent rows, or a seat to book is taken |
+| 500  | `INTERNAL_SERVER_ERROR` | Unexpected error                                                                                                                         |
 
-`<ENTITY>` is one of `EVENT`, `VENUE`, `SCREEN`, `SEAT`, `SHOW`.
+`<ENTITY>` is one of `EVENT`, `VENUE`, `SCREEN`, `SEAT`, `SHOW`, `BOOKING`.
 
 ## Lookup values
 
@@ -328,3 +328,38 @@ type SeatStatus = 'available' | 'unavailable';
 - An unknown event returns 404 `EVENT_NOT_FOUND`. An event with no shows returns an empty list.
 - Sorted by `startsAt` ascending, then `id` ascending, like `GET /api/shows`.
 - `available` uses the same rule as the [seat map](#show-seat-map): free seats plus reserved seats whose hold has expired. It's a snapshot.
+
+## Booking
+
+A booking reserves 1 to 10 seats of one show for one customer. It starts as `pending` and holds its seats for `BOOKING_HOLD_MINUTES`.
+
+### Booking endpoints
+
+| Method | Path                          | Body                       | Success               | Error                                                                                                           |
+| ------ | ----------------------------- | -------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------- |
+| POST   | `/api/shows/:showId/bookings` | `{ seatIds, customerRef }` | 201 + created booking | 400 invalid body or id, or a seat that is not part of the show, 404 show not found, 409 a seat is not available |
+
+- No `Location` header: there is no `GET /api/bookings/:id` yet.
+- All or nothing: if any seat can't be reserved, no seat is reserved and no booking is saved.
+- A seat can be booked when it's `available` in the [seat map](#show-seat-map): free, or reserved with an expired hold.
+- `BOOKING_STRATEGY` picks how the server handles concurrent requests for the same seat. The request and response are the same for every strategy. `naive` has no protection on purpose and can double-book under load; it exists to prove the problem.
+
+### Booking request
+
+| Field       | Type     | Rules                                                        |
+| ----------- | -------- | ------------------------------------------------------------ |
+| seatIds     | string[] | 1 to 10 seat ids, each a UUID; no duplicates                 |
+| customerRef | string   | 1 to 100 characters; placeholder for the customer until auth |
+
+### Booking object
+
+| Field       | Type     | Rules                                                                                                          |
+| ----------- | -------- | -------------------------------------------------------------------------------------------------------------- |
+| id          | string   | UUID v7; read-only                                                                                             |
+| showId      | string   | UUID v7, from the path                                                                                         |
+| customerRef | string   | As sent                                                                                                        |
+| status      | string   | `pending`, `confirmed`, `cancelled` or `expired`; `pending` on create                                          |
+| totalMinor  | number   | Integer in paise: the show's `priceMinor` × seat count at reservation time. Later price changes don't touch it |
+| seatIds     | string[] | The reserved seat ids                                                                                          |
+| expiresAt   | string   | ISO 8601 in UTC; the hold deadline, by the database clock. After it the seats can be booked by others          |
+| createdAt   | string   | ISO 8601 in UTC                                                                                                |
