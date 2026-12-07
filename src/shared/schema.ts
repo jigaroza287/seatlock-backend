@@ -20,3 +20,7 @@ export const screenIdParamSchema = z.object({
 export const eventIdParamSchema = z.object({
   eventId: z.uuid(),
 });
+
+export const showIdParamSchema = z.object({
+  showId: z.uuid(),
+});

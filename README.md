@@ -40,16 +40,18 @@ Stop `pnpm dev` first: both use port 8000. Inside Compose the API reaches Postgr
 
 ## Environment variables
 
-| Variable               | Used by         | Purpose                                                                                    |
-| ---------------------- | --------------- | ------------------------------------------------------------------------------------------ |
-| `PORT`                 | API             | HTTP port, default `8000`                                                                  |
-| `POSTGRES_USER`        | Docker          | Database user created on first start                                                       |
-| `POSTGRES_PASSWORD`    | Docker          | Password for that user; required                                                           |
-| `POSTGRES_DB`          | Docker          | Database created on first start                                                            |
-| `DB_PORT`              | Docker          | Host port for Postgres; `5433` avoids a local Postgres on `5432`                           |
-| `DATABASE_URL`         | API, Prisma CLI | Connection string; must match the four values above                                        |
-| `BOOKING_HOLD_MINUTES` | API             | How long a reserved seat is held, integer 5 to 30, default `10`; invalid stops startup     |
-| `LOG_QUERIES`          | API             | Log every SQL query Prisma runs; `true` or `false`, default `false`; invalid stops startup |
+| Variable                | Used by         | Purpose                                                                                                                                                          |
+| ----------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                  | API             | HTTP port, default `8000`                                                                                                                                        |
+| `POSTGRES_USER`         | Docker          | Database user created on first start                                                                                                                             |
+| `POSTGRES_PASSWORD`     | Docker          | Password for that user; required                                                                                                                                 |
+| `POSTGRES_DB`           | Docker          | Database created on first start                                                                                                                                  |
+| `DB_PORT`               | Docker          | Host port for Postgres; `5433` avoids a local Postgres on `5432`                                                                                                 |
+| `DATABASE_URL`          | API, Prisma CLI | Connection string; must match the four values above                                                                                                              |
+| `BOOKING_HOLD_MINUTES`  | API             | How long a reserved seat is held, integer 5 to 30, default `10`; invalid stops startup                                                                           |
+| `LOG_QUERIES`           | API             | Log every SQL query Prisma runs; `true` or `false`, default `false`; invalid stops startup                                                                       |
+| `BOOKING_STRATEGY`      | API             | Concurrency approach for booking seats; `naive` (no protection, can double-book), default `naive`; invalid stops startup                                         |
+| `BOOKING_RACE_DELAY_MS` | API             | Pause in ms between a booking's seat read and write, to widen the race window for the concurrency harness; integer 0 to 5000, default `0`; invalid stops startup |
 
 Postgres applies `POSTGRES_*` only when the volume is first created. After changing them, run `docker compose down -v` (deletes data) or update the user with `ALTER USER`.
 
@@ -121,7 +123,8 @@ src/
   config/env.ts        env vars parsed with Zod on startup
   db/prisma.ts         Prisma client and connection pool
   middleware/          request id, error handler
-  modules/events/      routes, controller, service, repository, schemas, tests
+  modules/<name>/      one folder per feature: routes, controller, service, repository, schemas, tests
+  modules/bookings/strategies/  one class per booking concurrency approach, picked by BOOKING_STRATEGY
   shared/              AppError, Prisma error mapping, shared schemas
 prisma/                schema.prisma, migrations/
 sql/                   seed.sql, original DDL, practice queries

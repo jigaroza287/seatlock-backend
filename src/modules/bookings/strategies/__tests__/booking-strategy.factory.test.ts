@@ -1,0 +1,12 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createBookingStrategy } from '../booking-strategy.factory.js';
+import { NaiveBookingStrategy } from '../naive.strategy.js';
+
+// The factory passes the real Prisma client in; it is never called here.
+vi.mock('../../../../db/prisma.js', () => ({ prisma: {} }));
+
+describe('createBookingStrategy', () => {
+  it('returns the naive strategy for "naive"', () => {
+    expect(createBookingStrategy('naive')).toBeInstanceOf(NaiveBookingStrategy);
+  });
+});

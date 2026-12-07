@@ -53,6 +53,7 @@ src/
     <name>.schema.ts       Zod schemas
     <name>.mapper.ts       pure functions that reshape domain data for responses (optional)
     <name>.type.ts         types and interfaces
+    strategies/            bookings only: one IBookingStrategy class per concurrency approach, plus a factory
   shared/              AppError, Prisma error mapping, shared schemas and types
   generated/prisma/    generated client: gitignored, never edit
 prisma/                schema.prisma, migrations/
@@ -66,6 +67,7 @@ docs/                  api-contract.md, pg-errors.md
 - **Controller:** parse input with Zod `schema.parse`, call the service, shape the response. No database access.
 - **Service:** business rules; throws `AppError`. No Express or Prisma types.
 - **Repository:** the only layer that talks to Prisma. Maps rows to domain types and database errors to `AppError`.
+- **Booking strategy:** takes the repository's place for booking writes. Owns the whole transaction, including its locks and isolation level. `BOOKING_STRATEGY` picks the class through the factory.
 - Errors go to `middleware/error.middleware.ts`. Controllers never send error responses themselves.
 
 ## Conventions

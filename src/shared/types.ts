@@ -3,6 +3,7 @@ import type {
   eventIdParamSchema,
   idParamSchema,
   screenIdParamSchema,
+  showIdParamSchema,
   venueIdParamSchema,
 } from './schema.js';
 
@@ -24,3 +25,5 @@ export type VenueIdParam = z.infer<typeof venueIdParamSchema>;
 export type ScreenIdParam = z.infer<typeof screenIdParamSchema>;
 
 export type EventIdParam = z.infer<typeof eventIdParamSchema>;
+
+export type ShowIdParam = z.infer<typeof showIdParamSchema>;
