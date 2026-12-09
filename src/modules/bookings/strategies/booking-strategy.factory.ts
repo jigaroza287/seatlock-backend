@@ -3,10 +3,22 @@ import { prisma } from '../../../db/prisma.js';
 import type { IBookingStrategy } from '../bookings.type.js';
 import { NaiveBookingStrategy } from './naive.strategy.js';
 
+export type BookingStrategyOptions = {
+  holdMinutes: number;
+  raceDelayMs: number;
+};
+
+// Options default to the env values; tests pass their own, e.g. a race delay.
 // The switch is exhaustive over the env enum, so adding a value without a case fails typecheck.
-export function createBookingStrategy(name: Env['BOOKING_STRATEGY']): IBookingStrategy {
+export function createBookingStrategy(
+  name: Env['BOOKING_STRATEGY'],
+  {
+    holdMinutes = env.BOOKING_HOLD_MINUTES,
+    raceDelayMs = env.BOOKING_RACE_DELAY_MS,
+  }: Partial<BookingStrategyOptions> = {}
+): IBookingStrategy {
   switch (name) {
     case 'naive':
-      return new NaiveBookingStrategy(prisma, env.BOOKING_HOLD_MINUTES, env.BOOKING_RACE_DELAY_MS);
+      return new NaiveBookingStrategy(prisma, holdMinutes, raceDelayMs);
   }
 }
