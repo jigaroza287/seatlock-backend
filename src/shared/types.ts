@@ -1,5 +1,6 @@
 import type z from 'zod';
 import type {
+  bookingIdParamSchema,
   eventIdParamSchema,
   idParamSchema,
   screenIdParamSchema,
@@ -27,3 +28,5 @@ export type ScreenIdParam = z.infer<typeof screenIdParamSchema>;
 export type EventIdParam = z.infer<typeof eventIdParamSchema>;
 
 export type ShowIdParam = z.infer<typeof showIdParamSchema>;
+
+export type BookingIdParam = z.infer<typeof bookingIdParamSchema>;

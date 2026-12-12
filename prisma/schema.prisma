@@ -22,6 +22,7 @@ model Booking {
   // Bookings are never deleted, only cancelled or expired, so a show with bookings can't be deleted.
   show        Show       @relation(fields: [showId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   showSeats   ShowSeat[]
+  payments    Payment[]
 
   // CHECKs in migration booking_core: status IN ('pending', 'confirmed', 'cancelled', 'expired'), total_minor >= 0.
   @@map("bookings")
@@ -63,6 +64,25 @@ model Screen {
 
   // Case-insensitive unique (venue_id, lower(name)) lives in migration 20261119141117; Prisma can't express it.
   @@map("screens")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model Payment {
+  id          String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  // Not unique: a booking can have several attempts (failed, then succeeded).
+  bookingId   String   @map("booking_id") @db.Uuid
+  amountMinor Int      @map("amount_minor")
+  status      String   @default("pending")
+  provider    String   @default("mock")
+  // Set once the provider answers; Postgres UNIQUE allows many NULLs.
+  providerRef String?  @unique @map("provider_ref")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  // Bookings are never deleted, and payments are the money trail, so RESTRICT.
+  booking     Booking  @relation(fields: [bookingId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  // CHECKs in migration payments: amount_minor > 0, status IN ('pending', 'succeeded', 'failed').
+  @@map("payments")
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.

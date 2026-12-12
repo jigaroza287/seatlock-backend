@@ -14,6 +14,7 @@ const UNIQUE_MESSAGES: Record<string, string> = {
   seats_screen_id_row_label_seat_number_key: 'This seat already exists on this screen',
   events_title_lower_key: 'An event with this title already exists',
   shows_screen_id_starts_at_key: 'This screen already has a show at this time',
+  payments_booking_id_active_key: 'This booking already has a pending or succeeded payment',
 };
 
 // 23503 foreign_key_violation on create or update, parent id from the URL path -> 404

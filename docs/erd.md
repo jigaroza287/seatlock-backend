@@ -16,6 +16,7 @@ erDiagram
   seats ||--o{ show_seats : "sold per show"
   shows ||--o{ bookings : "booked for"
   bookings |o--o{ show_seats : "holds"
+  bookings ||--o{ payments : "paid by"
 
   venues {
     uuid id PK "uuidv7()"
@@ -91,6 +92,17 @@ erDiagram
     timestamptz created_at "now()"
     timestamptz updated_at "now()"
   }
+
+  payments {
+    uuid id PK "uuidv7()"
+    uuid booking_id FK "one pending or succeeded per booking"
+    integer amount_minor "> 0, from total_minor"
+    text status "pending | succeeded | failed"
+    text provider "default mock"
+    text provider_ref UK "nullable, e.g. mock_<uuid>"
+    timestamptz created_at "now()"
+    timestamptz updated_at "now()"
+  }
 ```
 
 ## Foreign keys
@@ -109,24 +121,27 @@ All foreign keys are `ON UPDATE NO ACTION`.
 | `show_seats_seat_id_fkey`    | `show_seats.seat_id`    | `seats.id`              | RESTRICT  |
 | `show_seats_booking_id_fkey` | `show_seats.booking_id` | `bookings.id`           | RESTRICT  |
 | `bookings_show_id_fkey`      | `bookings.show_id`      | `shows.id`              | RESTRICT  |
+| `payments_booking_id_fkey`   | `payments.booking_id`   | `bookings.id`           | RESTRICT  |
 
 Delete paths that follow from these:
 
 - A show with bookings can't be deleted (`bookings_show_id_fkey`). A show without bookings takes its `show_seats` rows with it.
 - A seat that has `show_seats` rows can't be deleted, so a screen whose seats are used by a show can't be deleted either.
-- Bookings are never deleted, only moved to `cancelled` or `expired`.
+- Bookings are never deleted, only moved to `cancelled` or `expired`. Their payments stay with them as the money trail.
 
 ## Unique constraints and indexes
 
-| Name                                        | Table             | Columns                               | Note                       |
-| ------------------------------------------- | ----------------- | ------------------------------------- | -------------------------- |
-| `venues_name_city_key`                      | `venues`          | `(name, city)`                        |                            |
-| `screens_venue_id_name_lower_key`           | `screens`         | `(venue_id, lower(name))`             | Expression index, SQL only |
-| `seat_categories_sort_order_key`            | `seat_categories` | `(sort_order)`                        |                            |
-| `seats_screen_id_row_label_seat_number_key` | `seats`           | `(screen_id, row_label, seat_number)` |                            |
-| `events_title_lower_key`                    | `events`          | `(lower(title))`                      | Expression index, SQL only |
-| `shows_screen_id_starts_at_key`             | `shows`           | `(screen_id, starts_at)`              |                            |
-| `show_seats_pkey`                           | `show_seats`      | `(show_id, seat_id)`                  | Composite primary key      |
+| Name                                        | Table             | Columns                                                 | Note                       |
+| ------------------------------------------- | ----------------- | ------------------------------------------------------- | -------------------------- |
+| `venues_name_city_key`                      | `venues`          | `(name, city)`                                          |                            |
+| `screens_venue_id_name_lower_key`           | `screens`         | `(venue_id, lower(name))`                               | Expression index, SQL only |
+| `seat_categories_sort_order_key`            | `seat_categories` | `(sort_order)`                                          |                            |
+| `seats_screen_id_row_label_seat_number_key` | `seats`           | `(screen_id, row_label, seat_number)`                   |                            |
+| `events_title_lower_key`                    | `events`          | `(lower(title))`                                        | Expression index, SQL only |
+| `shows_screen_id_starts_at_key`             | `shows`           | `(screen_id, starts_at)`                                |                            |
+| `show_seats_pkey`                           | `show_seats`      | `(show_id, seat_id)`                                    | Composite primary key      |
+| `payments_provider_ref_key`                 | `payments`        | `(provider_ref)`                                        | NULLs don't clash          |
+| `payments_booking_id_active_key`            | `payments`        | `(booking_id) WHERE status IN ('pending', 'succeeded')` | Partial index, SQL only    |
 
 ## Exclusion constraint
 
@@ -158,6 +173,8 @@ No two shows on the same screen may overlap in time. Needs the `btree_gist` exte
 | `show_seats_state_check`                        | `show_seats`      | See the state table below                                    |
 | `bookings_status_check`                         | `bookings`        | `status IN ('pending', 'confirmed', 'cancelled', 'expired')` |
 | `bookings_total_minor_non_negative_check`       | `bookings`        | `total_minor >= 0`                                           |
+| `payments_amount_minor_positive_check`          | `payments`        | `amount_minor > 0`                                           |
+| `payments_status_check`                         | `payments`        | `status IN ('pending', 'succeeded', 'failed')`               |
 
 ### `show_seats_state_check`
 

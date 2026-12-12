@@ -55,15 +55,15 @@ Every list endpoint accepts these, plus its own filters.
 
 ### Error codes
 
-| HTTP | Code                    | When                                                                                                                                     |
-| ---- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| 400  | `VALIDATION_ERROR`      | Invalid body, query, path id or malformed JSON; missing referenced id                                                                    |
-| 404  | `<ENTITY>_NOT_FOUND`    | Resource or parent resource does not exist                                                                                               |
-| 404  | `ROUTE_NOT_FOUND`       | No route matches the method and path                                                                                                     |
-| 409  | `<ENTITY>_CONFLICT`     | Unique constraint hit, shows would overlap, show on a screen with no seats, delete blocked by dependent rows, or a seat to book is taken |
-| 500  | `INTERNAL_SERVER_ERROR` | Unexpected error                                                                                                                         |
+| HTTP | Code                    | When                                                                                                                                                                   |
+| ---- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400  | `VALIDATION_ERROR`      | Invalid body, query, path id or malformed JSON; missing referenced id                                                                                                  |
+| 404  | `<ENTITY>_NOT_FOUND`    | Resource or parent resource does not exist                                                                                                                             |
+| 404  | `ROUTE_NOT_FOUND`       | No route matches the method and path                                                                                                                                   |
+| 409  | `<ENTITY>_CONFLICT`     | Unique constraint hit, shows would overlap, show on a screen with no seats, delete blocked by dependent rows, a seat to book is taken, or a booking that can't be paid |
+| 500  | `INTERNAL_SERVER_ERROR` | Unexpected error                                                                                                                                                       |
 
-`<ENTITY>` is one of `EVENT`, `VENUE`, `SCREEN`, `SEAT`, `SHOW`, `BOOKING`.
+`<ENTITY>` is one of `EVENT`, `VENUE`, `SCREEN`, `SEAT`, `SHOW`, `BOOKING`, `PAYMENT`.
 
 ## Lookup values
 
@@ -363,3 +363,38 @@ A booking reserves 1 to 10 seats of one show for one customer. It starts as `pen
 | seatIds     | string[] | The reserved seat ids                                                                                          |
 | expiresAt   | string   | ISO 8601 in UTC; the hold deadline, by the database clock. After it the seats can be booked by others          |
 | createdAt   | string   | ISO 8601 in UTC                                                                                                |
+
+## Payment
+
+A payment pays for one `pending` booking. Payments are mock only: the request picks the result.
+
+### Payment endpoints
+
+| Method | Path                                | Body          | Success               | Error                                                                                                                                       |
+| ------ | ----------------------------------- | ------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/api/bookings/:bookingId/payments` | `{ outcome }` | 201 + created payment | 400 invalid body or id, 404 booking not found, 409 booking not `pending` or its hold has expired, 409 booking already has an active payment |
+
+- No `Location` header: there is no `GET /api/payments/:id` yet.
+- A failed charge still returns 201, with `status: 'failed'`. The booking stays `pending`, so the client can pay again while the hold lasts.
+- A succeeded charge confirms the booking (`pending` to `confirmed`) and books its seats, in the same transaction as the payment update.
+- A booking has at most one `pending` or `succeeded` payment. A second one returns 409 `PAYMENT_CONFLICT`. Failed payments don't count.
+- 409 for the booking itself uses `BOOKING_CONFLICT`.
+
+### Payment request
+
+| Field   | Type   | Rules                                                 |
+| ------- | ------ | ----------------------------------------------------- |
+| outcome | string | `succeed` or `fail`; picks the mock provider's result |
+
+### Payment object
+
+| Field       | Type           | Rules                                                                                     |
+| ----------- | -------------- | ----------------------------------------------------------------------------------------- |
+| id          | string         | UUID v7; read-only                                                                        |
+| bookingId   | string         | UUID v7, from the path                                                                    |
+| amountMinor | number         | Integer in paise: the booking's `totalMinor`                                              |
+| status      | string         | `pending`, `succeeded` or `failed`. With the mock provider, never `pending` in a response |
+| provider    | string         | Provider name; `mock`                                                                     |
+| providerRef | string \| null | The provider's reference, e.g. `mock_<uuid>`; null until the provider answers             |
+| createdAt   | string         | ISO 8601 in UTC                                                                           |
+| updatedAt   | string         | ISO 8601 in UTC                                                                           |

@@ -24,3 +24,7 @@ export const eventIdParamSchema = z.object({
 export const showIdParamSchema = z.object({
   showId: z.uuid(),
 });
+
+export const bookingIdParamSchema = z.object({
+  bookingId: z.uuid(),
+});
