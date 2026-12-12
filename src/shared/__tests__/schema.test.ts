@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bookingIdParamSchema,
   eventIdParamSchema,
   idParamSchema,
   listQuerySchema,
@@ -101,5 +102,21 @@ describe('eventIdParamSchema', () => {
 
   it('rejects a missing eventId', () => {
     expect(eventIdParamSchema.safeParse({}).success).toBe(false);
+  });
+});
+
+describe('bookingIdParamSchema', () => {
+  it('accepts a valid UUID', () => {
+    expect(
+      bookingIdParamSchema.safeParse({ bookingId: '550e8400-e29b-41d4-a716-446655440000' }).success
+    ).toBe(true);
+  });
+
+  it.each(['not-a-uuid', ''])('rejects an invalid bookingId: "%s"', (bookingId) => {
+    expect(bookingIdParamSchema.safeParse({ bookingId }).success).toBe(false);
+  });
+
+  it('rejects a missing bookingId', () => {
+    expect(bookingIdParamSchema.safeParse({}).success).toBe(false);
   });
 });

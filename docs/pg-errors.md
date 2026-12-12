@@ -38,14 +38,18 @@ In `pg`, the error object carries `code`, `constraint`, `table` and `detail`.
 
 ### 23505 unique_violation → 409
 
-| Constraint                                  | Trigger                                  | API code          | Message                                              |
-| ------------------------------------------- | ---------------------------------------- | ----------------- | ---------------------------------------------------- |
-| `venues_name_city_key`                      | Same venue name in the same city         | `VENUE_CONFLICT`  | A venue with this name already exists in this city   |
-| `screens_venue_id_name_lower_key`           | Same screen name at the same venue       | `SCREEN_CONFLICT` | A screen with this name already exists at this venue |
-| `seats_screen_id_row_label_seat_number_key` | Same row and number on the same screen   | `SEAT_CONFLICT`   | This seat already exists on this screen              |
-| `events_title_lower_key`                    | Duplicate event title                    | `EVENT_CONFLICT`  | An event with this title already exists              |
-| `shows_screen_id_starts_at_key`             | Two shows on one screen at the same time | `SHOW_CONFLICT`   | This screen already has a show at this time          |
-| `seat_categories_sort_order_key`            | Reference data only                      | n/a               | 500                                                  |
+| Constraint                                  | Trigger                                             | API code           | Message                                                 |
+| ------------------------------------------- | --------------------------------------------------- | ------------------ | ------------------------------------------------------- |
+| `venues_name_city_key`                      | Same venue name in the same city                    | `VENUE_CONFLICT`   | A venue with this name already exists in this city      |
+| `screens_venue_id_name_lower_key`           | Same screen name at the same venue                  | `SCREEN_CONFLICT`  | A screen with this name already exists at this venue    |
+| `seats_screen_id_row_label_seat_number_key` | Same row and number on the same screen              | `SEAT_CONFLICT`    | This seat already exists on this screen                 |
+| `events_title_lower_key`                    | Duplicate event title                               | `EVENT_CONFLICT`   | An event with this title already exists                 |
+| `shows_screen_id_starts_at_key`             | Two shows on one screen at the same time            | `SHOW_CONFLICT`    | This screen already has a show at this time             |
+| `payments_booking_id_active_key`            | Second pending or succeeded payment for one booking | `PAYMENT_CONFLICT` | This booking already has a pending or succeeded payment |
+| `payments_provider_ref_key`                 | Duplicate provider reference (server-set; bug only) | `PAYMENT_CONFLICT` | Payment already exists                                  |
+| `seat_categories_sort_order_key`            | Reference data only                                 | n/a                | 500                                                     |
+
+`payments_booking_id_active_key` is a partial unique index: `payments (booking_id) WHERE status IN ('pending', 'succeeded')`. Failed payments don't count, so a booking can be paid again after a failure. The insert runs through the Prisma query API, so the hit arrives as `P2002`.
 
 **Exception: seat layout.** `POST /api/screens/:screenId/seats/layout` inserts many seats in one statement, so a hit on `seats_screen_id_row_label_seat_number_key` can't say which seat clashed. The repository catches it with `isUniqueViolation()` before `toAppError` and returns `SEAT_CONFLICT` with the message `Some seats in this layout already exist on this screen`. The whole insert is rolled back.
 
@@ -79,13 +83,14 @@ These FKs only ever receive an id from the path, so the constraint name is enoug
 | `show_seats_seat_id_fkey`                     | Delete a seat used by a show            | `SEAT_CONFLICT`   | Seat is used by a show     |
 | `bookings_show_id_fkey`                       | Delete a show that has bookings         | `SHOW_CONFLICT`   | Show has bookings          |
 | `show_seats_booking_id_fkey`                  | Delete a booking (never done; bug only) | n/a               | 500                        |
+| `payments_booking_id_fkey`                    | Delete a booking (never done; bug only) | n/a               | 500                        |
 | `seats_category_fkey`, `events_category_fkey` | Delete a lookup row                     | n/a               | 500                        |
 
 `seats_screen_id_fkey` is `ON DELETE CASCADE`: deleting a screen removes its seats with no error. If the screen has shows, `shows_screen_id_fkey` blocks the whole delete first.
 
 `show_seats_show_id_fkey` is `ON DELETE CASCADE`: deleting a show with no bookings removes its `show_seats` rows. If the show has bookings, `bookings_show_id_fkey` blocks the whole delete first.
 
-Show create writes `show_seats`, so `show_seats_seat_id_fkey` fires on deleting a seat of a screen that has shows. Nothing writes `bookings` yet, so `bookings_show_id_fkey` can't fire today. Add its message to `RESTRICT_MESSAGES` when the booking module lands; until then the generic `<Entity> is still referenced` applies.
+Show create writes `show_seats`, so `show_seats_seat_id_fkey` fires on deleting a seat of a screen that has shows. `POST /api/shows/:showId/bookings` writes `bookings`, so `bookings_show_id_fkey` fires on deleting a show that has bookings. Its message is not in `RESTRICT_MESSAGES` yet, so today the response is the generic `Show is still referenced`, not the `Show has bookings` above.
 
 ### 23P01 exclusion_violation → 409
 
@@ -127,6 +132,13 @@ The adapter gives no `constraint` field for 23P01, so the name is read from the 
 | `show_seats_status_check`                 | `status` is `available`, `reserved` or `booked`                                                                  |
 | `show_seats_version_non_negative_check`   | `version >= 0`                                                                                                   |
 | `show_seats_state_check`                  | `available`: no `booking_id`, no `held_until`; `reserved`: both set; `booked`: `booking_id` set, no `held_until` |
+
+**Payments table: server-set columns → 400.** The client only sends `outcome`; the server sets `amount_minor` (from the booking's `total_minor`) and `status` (from the provider). A hit is a bug, but payment writes use the Prisma query API, so 23514 arrives as `P2039` and `toAppError` returns 400 `VALIDATION_ERROR` with no `details`, plus a Zod-gap warning in the log.
+
+| Constraint                             | Rule                                           | Reachable                                                    |
+| -------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------ |
+| `payments_amount_minor_positive_check` | `amount_minor > 0`                             | Paying a booking with `total_minor = 0` (a show priced at 0) |
+| `payments_status_check`                | `status` is `pending`, `succeeded` or `failed` | No: `PaymentStatus` limits it                                |
 
 ### 23502 not_null_violation and 22P02 invalid_text_representation → 400
 

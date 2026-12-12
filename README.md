@@ -6,7 +6,7 @@ Backend for Seatlock, a ticket booking platform.
 
 Core problem: **No double booking under heavy demand**.
 
-Current scope: The catalog API (venues, screens, seats, events, shows), with the booking core in progress.
+Current scope: The catalog API (venues, screens, seats, events, shows), booking seats, and mock payments that confirm a booking. Booking concurrency strategies are in progress.
 
 **Stack:** Node 24, TypeScript, Express 5, Zod 4, Prisma 7 (`@prisma/adapter-pg`), Postgres 18 in Docker, Vitest, Supertest.
 
@@ -125,9 +125,10 @@ src/
   middleware/          request id, error handler
   modules/<name>/      one folder per feature: routes, controller, service, repository, schemas, tests
   modules/bookings/strategies/  one class per booking concurrency approach, picked by BOOKING_STRATEGY
+  modules/payments/providers/   one class per payment provider; mock only for now
   shared/              AppError, Prisma error mapping, shared schemas
 prisma/                schema.prisma, migrations/
 sql/                   seed.sql, original DDL, practice queries
 test/integration/      database-backed tests
-docs/                  API contract, error mapping
+docs/                  API contract, error mapping, ERD, ADRs
 ```

@@ -58,6 +58,19 @@ describe('toAppError', () => {
       });
     });
 
+    it('returns 409 for a second active payment on a booking', () => {
+      const error = prismaError('P2002', {
+        originalCode: '23505',
+        constraint: { index: 'payments_booking_id_active_key' },
+      });
+
+      expect(toAppError(error, 'Payment', 'create')).toMatchObject({
+        statusCode: 409,
+        code: 'PAYMENT_CONFLICT',
+        message: 'This booking already has a pending or succeeded payment',
+      });
+    });
+
     it('returns 409 with a fallback message for an unknown constraint', () => {
       const error = prismaError('P2002', {
         originalCode: '23505',
