@@ -35,22 +35,26 @@ Rejected because **a free seat has no row to lock**. `SELECT ... FOR UPDATE` onl
 
 ### Booking
 
-| From      | To          | When                                |
-| --------- | ----------- | ----------------------------------- |
-| (new)     | `pending`   | Seats reserved, payment not done    |
-| `pending` | `confirmed` | Payment succeeds                    |
-| `pending` | `cancelled` | Customer cancels before paying      |
-| `pending` | `expired`   | `held_until` passes without payment |
+| From        | To          | When                                             |
+| ----------- | ----------- | ------------------------------------------------ |
+| (new)       | `pending`   | Seats reserved, payment not done                 |
+| `pending`   | `confirmed` | Payment succeeds                                 |
+| `pending`   | `cancelled` | Customer cancels before paying                   |
+| `pending`   | `expired`   | `held_until` passes without payment              |
+| `confirmed` | `cancelled` | Customer cancels after paying (added 2026-12-12) |
 
-`confirmed`, `cancelled` and `expired` are final. `bookings_status_check` limits `status` to these four values.
+`cancelled` and `expired` are final. Cancelling an already `cancelled` booking is a no-op that returns it (idempotent cancel, added 2026-12-13); cancelling an `expired` one is a 409. `confirmed` can only move to `cancelled`; the payment is not refunded (payments are mock only, see [ADR-002](./002-payment-flow.md)).
+
+Nothing sets `expired` yet: there is no expiry job. Until there is, a `pending` booking whose `held_until` has passed is treated as expired by the code that reads it (payment and cancel both return 409). `bookings_status_check` limits `status` to these four values.
 
 ### ShowSeat
 
-| From        | To          | When                                         |
-| ----------- | ----------- | -------------------------------------------- |
-| `available` | `reserved`  | A booking holds the seat                     |
-| `reserved`  | `booked`    | The booking is confirmed                     |
-| `reserved`  | `available` | The booking is cancelled or its hold expires |
+| From        | To          | When                                                  |
+| ----------- | ----------- | ----------------------------------------------------- |
+| `available` | `reserved`  | A booking holds the seat                              |
+| `reserved`  | `booked`    | The booking is confirmed                              |
+| `reserved`  | `available` | The booking is cancelled or its hold expires          |
+| `booked`    | `available` | The confirmed booking is cancelled (added 2026-12-12) |
 
 Each status fixes which columns are set. `show_seats_state_check` enforces this in the database, so no code path can leave a seat half-updated:
 
@@ -100,3 +104,4 @@ Both tables have `updated_at timestamptz DEFAULT now()`, but it is **not** Prism
 - Seats added to a screen while a show is being created on it can be missed by that show. Accepted: seat layout changes on scheduled screens are rare admin actions.
 - Two new 409 cases appear once these tables hold data: deleting a seat used by a show, and deleting a show with bookings. Their messages are in `docs/pg-errors.md`.
 - `customer_ref` is a placeholder until auth exists.
+- **A booking forgets its seats once they are released.** `show_seats.booking_id` is the only link between a booking and its seats. Cancel sets it to null, and a booking whose hold expired loses it when another booking takes the seats. After that, `GET /api/bookings/:id` returns `seatIds: []`. Accepted for now (added 2026-12-12); a `booking_seats` table that keeps the history is the fix, as its own migration.
