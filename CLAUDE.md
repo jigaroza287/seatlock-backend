@@ -68,7 +68,8 @@ docs/                  api-contract.md, pg-errors.md
 - **Controller:** parse input with Zod `schema.parse`, call the service, shape the response. No database access.
 - **Service:** business rules; throws `AppError`. No Express or Prisma types.
 - **Repository:** the only layer that talks to Prisma. Maps rows to domain types and database errors to `AppError`.
-- **Booking strategy:** takes the repository's place for booking writes. Owns the whole transaction, including its locks and isolation level. `BOOKING_STRATEGY` picks the class through the factory.
+- **Booking strategy:** takes the repository's place for booking creation. Owns the whole transaction, including its locks and isolation level. `BOOKING_STRATEGY` picks the class through the factory. Reads and cancels are normal repository work in `bookings.repository.ts`.
+- **Lock order:** a transaction that locks a booking and its seats locks the booking row first, then the seats (ordered by `seat_id`). Payment and cancel both follow it, so they can't deadlock.
 - **Payment provider:** the only code that charges money. The service calls it between two repository transactions, never inside one, so no lock or connection is held during the charge.
 - Errors go to `middleware/error.middleware.ts`. Controllers never send error responses themselves.
 
