@@ -28,3 +28,11 @@ export function seatIdsOf(count: number): string[] {
     (_, i) => `019a0000-0000-7000-8000-${String(400 + i).padStart(12, '0')}`
   );
 }
+
+// The same booking after cancel: seats released, so no seat ids and no hold deadline.
+export const cancelledBooking: Readonly<Booking> = Object.freeze({
+  ...booking,
+  status: 'cancelled',
+  seatIds: [],
+  expiresAt: null,
+});

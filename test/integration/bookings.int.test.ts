@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from '../../src/config/env.js';
 import { prisma } from '../../src/db/prisma.js';
 import { createBookingStrategy } from '../../src/modules/bookings/strategies/booking-strategy.factory.js';
+import { bookingRepository } from '../../src/modules/bookings/bookings.repository.js';
 import { eventInput } from '../../src/modules/events/__tests__/events.fixtures.js';
+import { paymentService } from '../../src/modules/payments/payments.service.js';
 import { showService } from '../../src/modules/shows/shows.service.js';
 
 // The naive strategy against a real database, one call at a time. Concurrent calls are the
@@ -110,7 +112,10 @@ describe('naive booking strategy integration', () => {
   it('holds the seats for BOOKING_HOLD_MINUTES', async () => {
     const { createdAt, expiresAt } = await strategy.book(showId, [a1], 'alice');
 
-    expect(Date.parse(expiresAt) - Date.parse(createdAt)).toBe(env.BOOKING_HOLD_MINUTES * 60_000);
+    // A null expiresAt parses to NaN and fails the check.
+    expect(Date.parse(expiresAt ?? '') - Date.parse(createdAt)).toBe(
+      env.BOOKING_HOLD_MINUTES * 60_000
+    );
   });
 
   it('makes the booked seats unavailable in the seat map', async () => {
@@ -178,5 +183,226 @@ describe('naive booking strategy integration', () => {
     await expect(prisma.booking.count()).resolves.toBe(1);
     await expect(showSeat(a2)).resolves.toMatchObject({ status: 'available', bookingId: null });
     await expect(showSeat(a1)).resolves.toMatchObject({ status: 'reserved', bookingId: first.id });
+  });
+});
+
+// Reads and cancels through the real repository. Bookings are created with the strategy and
+// confirmed with the payment service, so their rows look exactly as in production.
+describe('booking repository integration', () => {
+  let showId: string;
+  let a1: string;
+  let a2: string;
+  let a3: string;
+  let bookingId: string;
+
+  function showSeat(seatId: string) {
+    return prisma.showSeat.findUniqueOrThrow({ where: { showId_seatId: { showId, seatId } } });
+  }
+
+  function bookingStatus() {
+    return prisma.booking
+      .findUniqueOrThrow({ where: { id: bookingId } })
+      .then((booking) => booking.status);
+  }
+
+  async function lapseHold() {
+    await prisma.$executeRaw`
+      UPDATE show_seats
+      SET held_until = now() - interval '1 minute'
+      WHERE booking_id = ${bookingId}::uuid
+    `;
+  }
+
+  beforeEach(async () => {
+    const event = await prisma.event.create({ data: eventInput });
+    const { screenId, seatIds } = await createScreenWithSeats('Screen 1');
+    showId = await createShowId(event.id, screenId, seatIds);
+    [a1 = '', a2 = '', a3 = ''] = seatIds;
+    bookingId = (await strategy.book(showId, [a1, a2], 'alice')).id;
+  });
+
+  describe('findById', () => {
+    it('returns a pending booking with its seats and hold deadline', async () => {
+      const found = await bookingRepository.findById(bookingId);
+
+      const { heldUntil } = await showSeat(a1);
+      expect(found).toEqual({
+        id: bookingId,
+        showId,
+        customerRef: 'alice',
+        status: 'pending',
+        totalMinor: priceMinor * 2,
+        seatIds: [a1, a2].sort(),
+        expiresAt: heldUntil?.toISOString(),
+        createdAt: expect.any(String) as string,
+      });
+    });
+
+    it('returns a confirmed booking with its seats and no hold deadline', async () => {
+      await paymentService.create(bookingId, { outcome: 'succeed' });
+
+      await expect(bookingRepository.findById(bookingId)).resolves.toMatchObject({
+        status: 'confirmed',
+        seatIds: [a1, a2].sort(),
+        expiresAt: null,
+      });
+    });
+
+    it('returns null for an unknown id', async () => {
+      await expect(bookingRepository.findById(missingId)).resolves.toBeNull();
+    });
+  });
+
+  describe('cancel', () => {
+    it('cancels a pending booking and releases its seats', async () => {
+      const cancelled = await bookingRepository.cancel(bookingId);
+
+      expect(cancelled).toEqual({
+        id: bookingId,
+        showId,
+        customerRef: 'alice',
+        status: 'cancelled',
+        totalMinor: priceMinor * 2,
+        seatIds: [],
+        expiresAt: null,
+        createdAt: expect.any(String) as string,
+      });
+      await expect(bookingStatus()).resolves.toBe('cancelled');
+      for (const seatId of [a1, a2]) {
+        await expect(showSeat(seatId)).resolves.toMatchObject({
+          status: 'available',
+          bookingId: null,
+          heldUntil: null,
+          version: 1,
+        });
+      }
+      // Not part of the booking, so untouched.
+      await expect(showSeat(a3)).resolves.toMatchObject({ status: 'available', version: 0 });
+    });
+
+    // version goes 0 -> 1 on confirm, 1 -> 2 on cancel.
+    it('cancels a confirmed booking and releases its booked seats', async () => {
+      await paymentService.create(bookingId, { outcome: 'succeed' });
+
+      await expect(bookingRepository.cancel(bookingId)).resolves.toMatchObject({
+        status: 'cancelled',
+      });
+      for (const seatId of [a1, a2]) {
+        await expect(showSeat(seatId)).resolves.toMatchObject({
+          status: 'available',
+          bookingId: null,
+          version: 2,
+        });
+      }
+    });
+
+    it('makes the released seats bookable again', async () => {
+      await bookingRepository.cancel(bookingId);
+
+      const next = await strategy.book(showId, [a1, a2], 'bob');
+
+      expect(next.status).toBe('pending');
+    });
+
+    it('returns the cancelled booking with no seats from findById', async () => {
+      await bookingRepository.cancel(bookingId);
+
+      await expect(bookingRepository.findById(bookingId)).resolves.toMatchObject({
+        status: 'cancelled',
+        seatIds: [],
+        expiresAt: null,
+      });
+    });
+
+    it('returns null for an unknown id', async () => {
+      await expect(bookingRepository.cancel(missingId)).resolves.toBeNull();
+    });
+
+    // Idempotent: a second cancel returns the same booking and doesn't touch the seats again.
+    it('returns an already cancelled booking unchanged', async () => {
+      const first = await bookingRepository.cancel(bookingId);
+
+      await expect(bookingRepository.cancel(bookingId)).resolves.toEqual(first);
+      await expect(showSeat(a1)).resolves.toMatchObject({ status: 'available', version: 1 });
+    });
+
+    // The second waits on the booking's row lock, then finds it already cancelled.
+    it('cancels once when two cancels run at the same time', async () => {
+      const [first, second] = await Promise.all([
+        bookingRepository.cancel(bookingId),
+        bookingRepository.cancel(bookingId),
+      ]);
+
+      expect(second).toEqual(first);
+      await expect(showSeat(a1)).resolves.toMatchObject({ status: 'available', version: 1 });
+      await expect(showSeat(a2)).resolves.toMatchObject({ status: 'available', version: 1 });
+    });
+
+    // A seat released by the cancel and taken by a new booking stays with the new booking.
+    it('leaves seats rebooked after the cancel alone on a repeat cancel', async () => {
+      await bookingRepository.cancel(bookingId);
+      const next = await strategy.book(showId, [a1], 'bob');
+
+      await bookingRepository.cancel(bookingId);
+
+      await expect(showSeat(a1)).resolves.toMatchObject({
+        status: 'reserved',
+        bookingId: next.id,
+      });
+    });
+
+    it('throws 409 and changes nothing when the booking is expired', async () => {
+      await prisma.$executeRaw`UPDATE bookings SET status = 'expired' WHERE id = ${bookingId}::uuid`;
+
+      await expect(bookingRepository.cancel(bookingId)).rejects.toMatchObject({
+        statusCode: 409,
+        code: 'BOOKING_CONFLICT',
+        message: "Booking is expired and can't be cancelled",
+      });
+      await expect(showSeat(a1)).resolves.toMatchObject({ status: 'reserved', bookingId });
+    });
+
+    it('throws 409 and changes nothing when a pending hold has lapsed', async () => {
+      await lapseHold();
+
+      await expect(bookingRepository.cancel(bookingId)).rejects.toMatchObject({
+        statusCode: 409,
+        code: 'BOOKING_CONFLICT',
+        message: 'Booking hold has expired',
+      });
+      await expect(bookingStatus()).resolves.toBe('pending');
+      await expect(showSeat(a1)).resolves.toMatchObject({ status: 'reserved', bookingId });
+    });
+
+    // Another booking took the lapsed seats, so none point at this booking any more.
+    it('throws 409 and leaves the new holder alone when the seats were taken over', async () => {
+      await lapseHold();
+      const next = await strategy.book(showId, [a1, a2], 'bob');
+
+      await expect(bookingRepository.cancel(bookingId)).rejects.toMatchObject({
+        statusCode: 409,
+        message: 'Booking hold has expired',
+      });
+      await expect(showSeat(a1)).resolves.toMatchObject({
+        status: 'reserved',
+        bookingId: next.id,
+      });
+    });
+
+    // Both lock the booking row first, then its seats, so neither can deadlock the other.
+    // Any loser gets a 409 (which one depends on timing), never a Postgres deadlock error.
+    it('runs alongside a payment for the same booking without deadlocking', async () => {
+      const results = await Promise.allSettled([
+        bookingRepository.cancel(bookingId),
+        paymentService.create(bookingId, { outcome: 'succeed' }),
+      ]);
+
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          expect(result.reason).toMatchObject({ statusCode: 409 });
+        }
+      }
+      expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+    });
   });
 });

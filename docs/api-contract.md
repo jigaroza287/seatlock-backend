@@ -335,14 +335,25 @@ A booking reserves 1 to 10 seats of one show for one customer. It starts as `pen
 
 ### Booking endpoints
 
-| Method | Path                          | Body                       | Success               | Error                                                                                                           |
-| ------ | ----------------------------- | -------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------- |
-| POST   | `/api/shows/:showId/bookings` | `{ seatIds, customerRef }` | 201 + created booking | 400 invalid body or id, or a seat that is not part of the show, 404 show not found, 409 a seat is not available |
+| Method | Path                          | Body                       | Success                 | Error                                                                                                           |
+| ------ | ----------------------------- | -------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| POST   | `/api/shows/:showId/bookings` | `{ seatIds, customerRef }` | 201 + created booking   | 400 invalid body or id, or a seat that is not part of the show, 404 show not found, 409 a seat is not available |
+| GET    | `/api/bookings/:id`           |                            | 200 + booking           | 400 invalid id, 404 booking not found                                                                           |
+| POST   | `/api/bookings/:id/cancel`    |                            | 200 + cancelled booking | 400 invalid id, 404 booking not found, 409 booking is `expired`, or its hold has passed                         |
 
-- No `Location` header: there is no `GET /api/bookings/:id` yet.
+- Create returns a `Location` header: `/api/bookings/:id`.
 - All or nothing: if any seat can't be reserved, no seat is reserved and no booking is saved.
 - A seat can be booked when it's `available` in the [seat map](#show-seat-map): free, or reserved with an expired hold.
 - `BOOKING_STRATEGY` picks how the server handles concurrent requests for the same seat. The request and response are the same for every strategy. `naive` has no protection on purpose and can double-book under load; it exists to prove the problem.
+
+#### Cancel
+
+- `pending` (hold still valid) and `confirmed` bookings can be cancelled. The booking becomes `cancelled` and its seats become `available` again, in one transaction.
+- Idempotent: cancelling a booking that is already `cancelled` returns 200 with the booking, unchanged. Seats released by the first cancel are not touched again, even if another booking has taken them since.
+- `expired` is final: 409 `BOOKING_CONFLICT`, `Booking is expired and can't be cancelled`.
+- A `pending` booking whose hold has passed counts as expired: 409 `BOOKING_CONFLICT`, `Booking hold has expired`. Its seats may already belong to another booking, and cancel never touches those.
+- Cancelling a `confirmed` booking does not refund its payment. Payments are mock only; the payment stays `succeeded`.
+- No body.
 
 ### Booking request
 
@@ -353,16 +364,16 @@ A booking reserves 1 to 10 seats of one show for one customer. It starts as `pen
 
 ### Booking object
 
-| Field       | Type     | Rules                                                                                                          |
-| ----------- | -------- | -------------------------------------------------------------------------------------------------------------- |
-| id          | string   | UUID v7; read-only                                                                                             |
-| showId      | string   | UUID v7, from the path                                                                                         |
-| customerRef | string   | As sent                                                                                                        |
-| status      | string   | `pending`, `confirmed`, `cancelled` or `expired`; `pending` on create                                          |
-| totalMinor  | number   | Integer in paise: the show's `priceMinor` × seat count at reservation time. Later price changes don't touch it |
-| seatIds     | string[] | The reserved seat ids                                                                                          |
-| expiresAt   | string   | ISO 8601 in UTC; the hold deadline, by the database clock. After it the seats can be booked by others          |
-| createdAt   | string   | ISO 8601 in UTC                                                                                                |
+| Field       | Type           | Rules                                                                                                                                         |
+| ----------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| id          | string         | UUID v7; read-only                                                                                                                            |
+| showId      | string         | UUID v7, from the path                                                                                                                        |
+| customerRef | string         | As sent                                                                                                                                       |
+| status      | string         | `pending`, `confirmed`, `cancelled` or `expired`; `pending` on create. Nothing sets `expired` yet: a lapsed hold stays `pending`              |
+| totalMinor  | number         | Integer in paise: the show's `priceMinor` × seat count at reservation time. Later price changes don't touch it                                |
+| seatIds     | string[]       | The booking's seat ids. Empty once the booking is cancelled, or once another booking takes its expired seats: the seats no longer point to it |
+| expiresAt   | string \| null | ISO 8601 in UTC; the hold deadline, by the database clock. After it the seats can be booked by others. `null` unless the booking is `pending` |
+| createdAt   | string         | ISO 8601 in UTC                                                                                                                               |
 
 ## Payment
 
