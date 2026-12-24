@@ -6,7 +6,7 @@ describe('envSchema', () => {
     expect(envSchema.parse({})).toEqual({
       BOOKING_HOLD_MINUTES: 10,
       LOG_QUERIES: false,
-      BOOKING_STRATEGY: 'naive',
+      BOOKING_STRATEGY: 'pessimistic',
       BOOKING_RACE_DELAY_MS: 0,
     });
   });
@@ -38,9 +38,9 @@ describe('envSchema', () => {
     expect(result.error?.issues[0]?.path).toEqual(['LOG_QUERIES']);
   });
 
-  it('accepts BOOKING_STRATEGY "naive"', () => {
-    expect(envSchema.parse({ BOOKING_STRATEGY: 'naive' })).toMatchObject({
-      BOOKING_STRATEGY: 'naive',
+  it.each(['naive', 'pessimistic'])('accepts BOOKING_STRATEGY "%s"', (value) => {
+    expect(envSchema.parse({ BOOKING_STRATEGY: value })).toMatchObject({
+      BOOKING_STRATEGY: value,
     });
   });
 

@@ -7,15 +7,15 @@ import { eventInput } from '../../src/modules/events/__tests__/events.fixtures.j
 import { paymentService } from '../../src/modules/payments/payments.service.js';
 import { showService } from '../../src/modules/shows/shows.service.js';
 
-// The naive strategy against a real database, one call at a time. Concurrent calls are the
+// Each booking strategy against a real database, one call at a time. Concurrent calls are the
 // harness's job. HTTP is covered by the route tests, so this calls book() directly.
 
 const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const missingId = '019a0000-0000-7000-8000-000000000999';
 const priceMinor = 50_000;
 
-// A small delay runs the setTimeout path without slowing the suite.
-const strategy = createBookingStrategy('naive', { raceDelayMs: 50 });
+// Every strategy must give the same single-call behaviour; they differ only under concurrency.
+const strategyNames = ['naive', 'pessimistic'] as const;
 
 // Parent rows are setup, not under test, so they go straight through Prisma.
 // Each screen gets A1 to A3; ids come back in seat number order.
@@ -56,7 +56,10 @@ async function createShowId(eventId: string, screenId: string, seatIds: string[]
   return show.id;
 }
 
-describe('naive booking strategy integration', () => {
+describe.each(strategyNames)('%s booking strategy integration', (name) => {
+  // A small delay runs the setTimeout path without slowing the suite.
+  const strategy = createBookingStrategy(name, { raceDelayMs: 50 });
+
   let showId: string;
   let a1: string;
   let a2: string;
@@ -186,9 +189,11 @@ describe('naive booking strategy integration', () => {
   });
 });
 
-// Reads and cancels through the real repository. Bookings are created with the strategy and
-// confirmed with the payment service, so their rows look exactly as in production.
+// Reads and cancels through the real repository. Bookings are created with the default strategy
+// and confirmed with the payment service, so their rows look exactly as in production.
 describe('booking repository integration', () => {
+  const strategy = createBookingStrategy('pessimistic');
+
   let showId: string;
   let a1: string;
   let a2: string;
