@@ -6,7 +6,7 @@ Backend for Seatlock, a ticket booking platform.
 
 Core problem: **No double booking under heavy demand**.
 
-Current scope: The catalog API (venues, screens, seats, events, shows), booking seats, and mock payments that confirm a booking. Booking concurrency strategies are in progress.
+Current scope: The catalog API (venues, screens, seats, events, shows), booking seats, and mock payments that confirm a booking. Bookings use the `pessimistic` strategy (row locks) by default; the final strategy choice is recorded in ADR-003.
 
 **Stack:** Node 24, TypeScript, Express 5, Zod 4, Prisma 7 (`@prisma/adapter-pg`), Postgres 18 in Docker, Vitest, Supertest.
 
@@ -50,7 +50,7 @@ Stop `pnpm dev` first: both use port 8000. Inside Compose the API reaches Postgr
 | `DATABASE_URL`          | API, Prisma CLI | Connection string; must match the four values above                                                                                                              |
 | `BOOKING_HOLD_MINUTES`  | API             | How long a reserved seat is held, integer 5 to 30, default `10`; invalid stops startup                                                                           |
 | `LOG_QUERIES`           | API             | Log every SQL query Prisma runs; `true` or `false`, default `false`; invalid stops startup                                                                       |
-| `BOOKING_STRATEGY`      | API             | Concurrency approach for booking seats; `naive` (no protection, can double-book), default `naive`; invalid stops startup                                         |
+| `BOOKING_STRATEGY`      | API             | Concurrency approach for booking seats; `naive` (no protection, can double-book) or `pessimistic` (row locks), default `pessimistic`; invalid stops startup      |
 | `BOOKING_RACE_DELAY_MS` | API             | Pause in ms between a booking's seat read and write, to widen the race window for the concurrency harness; integer 0 to 5000, default `0`; invalid stops startup |
 
 Postgres applies `POSTGRES_*` only when the volume is first created. After changing them, run `docker compose down -v` (deletes data) or update the user with `ALTER USER`.
