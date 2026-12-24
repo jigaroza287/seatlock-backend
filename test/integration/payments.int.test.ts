@@ -12,7 +12,7 @@ const mockRef = /^mock_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const missingId = '019a0000-0000-7000-8000-000000000999';
 const priceMinor = 50_000;
 
-const strategy = createBookingStrategy('naive');
+const strategy = createBookingStrategy('pessimistic');
 
 describe('payments integration', () => {
   let showId: string;

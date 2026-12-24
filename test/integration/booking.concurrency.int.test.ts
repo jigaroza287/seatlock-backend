@@ -106,10 +106,10 @@ describe('booking strategies under concurrency', () => {
     expect(successes.map((booking) => booking.id)).toContain(seat.bookingId);
   });
 
-  // Skipped until the pessimistic strategy exists (Sat 19). Then replace 'naive' below with
-  // 'pessimistic' and remove .skip.
-  it.skip(`books the seat exactly once when ${CALLS} customers race`, async () => {
-    const strategy = createBookingStrategy('naive', { raceDelayMs: RACE_DELAY_MS });
+  // The fix: FOR UPDATE makes the other 9 of the first wave wait at the seat read until the
+  // winner commits. They then see "reserved" and get 409, as do the later waves.
+  it(`pessimistic: books the seat exactly once when ${CALLS} customers race`, async () => {
+    const strategy = createBookingStrategy('pessimistic', { raceDelayMs: RACE_DELAY_MS });
 
     const { successes, conflicts } = await runRace(strategy);
 

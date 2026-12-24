@@ -5,7 +5,7 @@ export const envSchema = z.object({
   // stringbool, not coerce: z.coerce.boolean() turns the string "false" into true.
   LOG_QUERIES: z.stringbool().default(false),
   // Which concurrency approach POST /api/shows/:showId/bookings uses.
-  BOOKING_STRATEGY: z.enum(['naive']).default('naive'),
+  BOOKING_STRATEGY: z.enum(['naive', 'pessimistic']).default('pessimistic'),
   // Pause between a booking's seat read and its write. Only widens the race window for the
   // concurrency harness; keep 0 otherwise.
   BOOKING_RACE_DELAY_MS: z.coerce.number().int().min(0).max(5000).default(0),
