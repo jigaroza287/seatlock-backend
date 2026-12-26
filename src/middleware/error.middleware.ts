@@ -20,6 +20,9 @@ export function globalErrorHandler(
   const requestId = typeof res.locals.requestId === 'string' ? res.locals.requestId : 'unknown';
 
   if (err instanceof AppError) {
+    if (err.retryAfterSeconds !== undefined) {
+      res.set('Retry-After', String(err.retryAfterSeconds));
+    }
     return res.status(err.statusCode).json({
       error: {
         code: err.code,

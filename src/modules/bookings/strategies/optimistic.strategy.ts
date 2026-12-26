@@ -64,7 +64,7 @@ export class OptimisticBookingStrategy implements IBookingStrategy {
   // isSeatAvailable stays in WHERE: it checks the hold on the database clock, and keeps the write
   // safe against a writer that doesn't bump version (naive, pessimistic).
   // Seats go in by seat_id so overlapping bookings normally lock them in the same order. SQL doesn't
-  // guarantee that order; if two bookings still deadlock, toAppError turns 40P01 into a 409.
+  // guarantee that order; if two bookings still deadlock, toAppError turns 40P01 into a 503.
   private async reserveUnchangedSeats(
     tx: Tx,
     showId: string,

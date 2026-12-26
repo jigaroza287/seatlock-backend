@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../shared/app-error.js';
 import type { CommonErrorResponse } from '../../shared/types.js';
 import { globalErrorHandler } from '../error.middleware.js';
 
@@ -9,6 +10,7 @@ function fakeResponse(headersSent: boolean) {
   const res = {
     headersSent,
     locals: { requestId: 'req-1' },
+    set: vi.fn(),
     status: vi.fn(),
     json: vi.fn(),
   };
@@ -36,6 +38,33 @@ describe('globalErrorHandler', () => {
     expect(next).toHaveBeenCalledWith(error);
     expect(res.status).not.toHaveBeenCalled();
     expect(res.json).not.toHaveBeenCalled();
+  });
+
+  it('sets Retry-After when the error has retryAfterSeconds', () => {
+    const res = fakeResponse(false);
+    const error = AppError.unavailable('Service is busy, please try again', 2);
+
+    globalErrorHandler(error, req, res as unknown as Response<CommonErrorResponse>, vi.fn<Next>());
+
+    expect(res.set).toHaveBeenCalledWith('Retry-After', '2');
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({
+      error: {
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Service is busy, please try again',
+        requestId: 'req-1',
+      },
+    });
+  });
+
+  it('does not set Retry-After when the error has no retryAfterSeconds', () => {
+    const res = fakeResponse(false);
+    const error = AppError.conflict('Booking', 'Seats not available');
+
+    globalErrorHandler(error, req, res as unknown as Response<CommonErrorResponse>, vi.fn<Next>());
+
+    expect(res.set).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
   });
 
   it('returns 500 with a generic message and logs unknown errors', () => {

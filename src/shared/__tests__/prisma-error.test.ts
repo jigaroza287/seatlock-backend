@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { Prisma } from '../../generated/prisma/client.js';
 import { AppError } from '../app-error.js';
-import { toAppError } from '../prisma-error.js';
+import { isRetryable, toAppError } from '../prisma-error.js';
 
 // Shape the pg adapter puts under meta.driverAdapterError.cause.
 type AdapterCause = {
@@ -17,6 +17,30 @@ function prismaError(code: string, cause?: AdapterCause) {
     meta: cause ? { driverAdapterError: { cause } } : undefined,
   });
 }
+
+// A failed COMMIT reaches us as the adapter's own error, not as a Prisma error.
+function commitError(originalCode: string) {
+  const error = new Error('TransactionWriteConflict', { cause: { originalCode } });
+  error.name = 'DriverAdapterError';
+  return error;
+}
+
+describe('isRetryable', () => {
+  it.each(['40001', '40P01'])('is true for %s from a query or from COMMIT', (sqlState) => {
+    expect(isRetryable(prismaError('P2010', { originalCode: sqlState }))).toBe(true);
+    expect(isRetryable(prismaError('P2034', { originalCode: sqlState }))).toBe(true);
+    expect(isRetryable(commitError(sqlState))).toBe(true);
+  });
+
+  it.each([
+    { name: 'a transaction timeout (P2028)', error: prismaError('P2028') },
+    { name: 'a unique violation', error: prismaError('P2002', { originalCode: '23505' }) },
+    { name: 'an AppError', error: AppError.conflict('Booking', 'Seats not available') },
+    { name: 'an unknown error', error: new Error('boom') },
+  ])('is false for $name', ({ error }) => {
+    expect(isRetryable(error)).toBe(false);
+  });
+});
 
 describe('toAppError', () => {
   let warn: MockInstance<Console['warn']>;
@@ -228,20 +252,39 @@ describe('toAppError', () => {
     });
   });
 
-  describe('deadlock (40P01)', () => {
-    // P2010 is raw SQL, P2034 is the query API.
-    it.each(['P2010', 'P2034'])('returns 409 for %s', (code) => {
-      const error = prismaError(code, { originalCode: '40P01' });
+  describe('transient failures', () => {
+    const unavailable = {
+      statusCode: 503,
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Service is busy, please try again',
+      retryAfterSeconds: 1,
+    };
 
-      expect(toAppError(error, 'Booking', 'create')).toMatchObject({
-        statusCode: 409,
-        code: 'BOOKING_CONFLICT',
-        message: 'Booking clashed with another request, please try again',
-      });
+    it('returns 503 when a transaction could not start or timed out (P2028)', () => {
+      const result = toAppError(prismaError('P2028'), 'Booking', 'create');
+
+      expect(result).toBeInstanceOf(AppError);
+      expect(result).toMatchObject(unavailable);
     });
 
-    it('returns a serialization failure (40001) unchanged', () => {
-      const error = prismaError('P2034', { originalCode: '40001' });
+    // P2010 is raw SQL, P2034 is the query API.
+    it.each([
+      { sqlState: '40P01', code: 'P2010' },
+      { sqlState: '40P01', code: 'P2034' },
+      { sqlState: '40001', code: 'P2010' },
+      { sqlState: '40001', code: 'P2034' },
+    ])('returns 503 for $sqlState as $code', ({ sqlState, code }) => {
+      const error = prismaError(code, { originalCode: sqlState });
+
+      expect(toAppError(error, 'Booking', 'create')).toMatchObject(unavailable);
+    });
+
+    it('returns 503 for a 40001 raised by COMMIT, which Prisma does not wrap', () => {
+      expect(toAppError(commitError('40001'), 'Booking', 'create')).toMatchObject(unavailable);
+    });
+
+    it('returns other COMMIT errors unchanged', () => {
+      const error = commitError('23505');
 
       expect(toAppError(error, 'Booking', 'create')).toBe(error);
     });
@@ -291,7 +334,7 @@ describe('toAppError', () => {
     });
 
     it('returns 400 without details when P2039 is not a check violation', () => {
-      const error = prismaError('P2039', { originalCode: '40001' });
+      const error = prismaError('P2039', { originalCode: '22012' });
 
       expect(toAppError(error, 'Event', 'update')).toMatchObject({
         statusCode: 400,
