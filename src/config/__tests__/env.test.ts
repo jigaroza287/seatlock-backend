@@ -38,14 +38,14 @@ describe('envSchema', () => {
     expect(result.error?.issues[0]?.path).toEqual(['LOG_QUERIES']);
   });
 
-  it.each(['naive', 'pessimistic'])('accepts BOOKING_STRATEGY "%s"', (value) => {
+  it.each(['naive', 'pessimistic', 'optimistic'])('accepts BOOKING_STRATEGY "%s"', (value) => {
     expect(envSchema.parse({ BOOKING_STRATEGY: value })).toMatchObject({
       BOOKING_STRATEGY: value,
     });
   });
 
   it('rejects an unknown BOOKING_STRATEGY', () => {
-    const result = envSchema.safeParse({ BOOKING_STRATEGY: 'optimistic' });
+    const result = envSchema.safeParse({ BOOKING_STRATEGY: 'unknown' });
 
     expect(result.success).toBe(false);
     expect(result.error?.issues[0]?.path).toEqual(['BOOKING_STRATEGY']);

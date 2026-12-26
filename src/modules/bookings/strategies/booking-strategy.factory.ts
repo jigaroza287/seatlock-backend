@@ -2,6 +2,7 @@ import { env, type Env } from '../../../config/env.js';
 import { prisma } from '../../../db/prisma.js';
 import type { IBookingStrategy } from '../bookings.type.js';
 import { NaiveBookingStrategy } from './naive.strategy.js';
+import { OptimisticBookingStrategy } from './optimistic.strategy.js';
 import { PessimisticBookingStrategy } from './pessimistic.strategy.js';
 
 export type BookingStrategyOptions = {
@@ -23,5 +24,7 @@ export function createBookingStrategy(
       return new NaiveBookingStrategy(prisma, holdMinutes, raceDelayMs);
     case 'pessimistic':
       return new PessimisticBookingStrategy(prisma, holdMinutes, raceDelayMs);
+    case 'optimistic':
+      return new OptimisticBookingStrategy(prisma, holdMinutes, raceDelayMs);
   }
 }

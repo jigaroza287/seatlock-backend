@@ -1,5 +1,7 @@
+import { setTimeout } from 'node:timers/promises';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../../src/db/prisma.js';
+import { bookingRepository } from '../../src/modules/bookings/bookings.repository.js';
 import type { Booking, IBookingStrategy } from '../../src/modules/bookings/bookings.type.js';
 import { createBookingStrategy } from '../../src/modules/bookings/strategies/booking-strategy.factory.js';
 import { eventInput } from '../../src/modules/events/__tests__/events.fixtures.js';
@@ -121,5 +123,147 @@ describe('booking strategies under concurrency', () => {
 
     const seat = await findShowSeat();
     expect(seat).toMatchObject({ status: 'reserved', bookingId: winner?.id });
+  });
+
+  // No lock at the read: all 10 of the first wave read "free" at version 0. The first UPDATE wins;
+  // the others wait for its commit, re-check the version, match no row and get 409.
+  it(`optimistic: books the seat exactly once when ${CALLS} customers race`, async () => {
+    const strategy = createBookingStrategy('optimistic', { raceDelayMs: RACE_DELAY_MS });
+
+    const { successes, conflicts } = await runRace(strategy);
+
+    expect(successes).toHaveLength(1);
+    expect(conflicts).toBe(CALLS - 1);
+
+    const [winner] = successes;
+    await expect(bookingIdsForShow()).resolves.toEqual(new Set([winner?.id]));
+
+    // version 1: exactly one write reached the seat.
+    const seat = await findShowSeat();
+    expect(seat).toMatchObject({ status: 'reserved', bookingId: winner?.id, version: 1 });
+  });
+
+  describe('optimistic with several seats', () => {
+    // Long enough for a second request to run fully inside the first one's read-to-write gap.
+    const LONG_DELAY_MS = 500;
+
+    let a1: string;
+    let a2: string;
+    let a3: string;
+
+    beforeEach(async () => {
+      const { screenId } = await prisma.show.findUniqueOrThrow({ where: { id: showId } });
+      const extraIds: string[] = [];
+      for (const seatNumber of [2, 3]) {
+        const seat = await prisma.seat.create({
+          data: { screenId, rowLabel: 'A', seatNumber, category: 'standard' },
+        });
+        await prisma.showSeat.create({ data: { showId, seatId: seat.id } });
+        extraIds.push(seat.id);
+      }
+      // Sorted: the strategy handles seats in seat_id order.
+      [a1 = '', a2 = '', a3 = ''] = [seatId, ...extraIds].sort();
+    });
+
+    function showSeat(id: string) {
+      return prisma.showSeat.findUniqueOrThrow({
+        where: { showId_seatId: { showId, seatId: id } },
+      });
+    }
+
+    it('lists only the lost seat and rolls back the rest when bookings overlap', async () => {
+      const slow = createBookingStrategy('optimistic', { raceDelayMs: LONG_DELAY_MS });
+      const fast = createBookingStrategy('optimistic');
+
+      // alice reads a1 and a2 as free, then bob takes a2 and a3 before she writes.
+      const alice = slow.book(showId, [a1, a2], 'alice');
+      const aliceRejects = expect(alice).rejects.toMatchObject({
+        statusCode: 409,
+        code: 'BOOKING_CONFLICT',
+        message: `Seats not available: ${a2}`,
+      });
+      await setTimeout(LONG_DELAY_MS / 2);
+      const bob = await fast.book(showId, [a2, a3], 'bob');
+      await aliceRejects;
+
+      // alice's UPDATE did match a1, so a free a1 proves the rollback.
+      await expect(bookingIdsForShow()).resolves.toEqual(new Set([bob.id]));
+      await expect(showSeat(a1)).resolves.toMatchObject({
+        status: 'available',
+        bookingId: null,
+        version: 0,
+      });
+      await expect(showSeat(a2)).resolves.toMatchObject({ bookingId: bob.id });
+      await expect(showSeat(a3)).resolves.toMatchObject({ bookingId: bob.id });
+    });
+
+    it('gives one 201 and one 409 when two bookings list the same seats in opposite order', async () => {
+      const strategy = createBookingStrategy('optimistic', { raceDelayMs: RACE_DELAY_MS });
+
+      const results = await Promise.allSettled([
+        strategy.book(showId, [a1, a2], 'alice'),
+        strategy.book(showId, [a2, a1], 'bob'),
+      ]);
+
+      const rejected = results.filter((result) => result.status === 'rejected');
+      expect(rejected).toHaveLength(1);
+      // The version check's message, not the deadlock one.
+      expect(rejected[0]?.reason).toMatchObject({
+        statusCode: 409,
+        message: `Seats not available: ${a1}, ${a2}`,
+      });
+      await expect(bookingIdsForShow()).resolves.toHaveProperty('size', 1);
+    });
+
+    // The seat is available again by the time alice writes, so only the version check can stop her.
+    it('rejects a seat that was booked and cancelled since the read', async () => {
+      const slow = createBookingStrategy('optimistic', { raceDelayMs: LONG_DELAY_MS });
+      const fast = createBookingStrategy('optimistic');
+
+      const alice = slow.book(showId, [a1], 'alice');
+      const aliceRejects = expect(alice).rejects.toMatchObject({
+        statusCode: 409,
+        message: `Seats not available: ${a1}`,
+      });
+      await setTimeout(LONG_DELAY_MS / 2);
+      const bob = await fast.book(showId, [a1], 'bob');
+      await bookingRepository.cancel(bob.id);
+      await aliceRejects;
+
+      await expect(showSeat(a1)).resolves.toMatchObject({ status: 'available', bookingId: null });
+    });
+
+    // Forces a real 40P01: another transaction holds a2 and asks for a1 while the booking holds a1
+    // and waits for a2. The booking started waiting first, so Postgres' deadlock check (after 1 s)
+    // runs in its session first and rolls it back.
+    it('returns 409 when Postgres rolls the booking back to break a deadlock', async () => {
+      const strategy = createBookingStrategy('optimistic');
+
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT seat_id FROM show_seats
+          WHERE show_id = ${showId}::uuid AND seat_id = ${a2}::uuid
+          FOR UPDATE
+        `;
+        const bookingRejects = expect(
+          strategy.book(showId, [a1, a2], 'alice')
+        ).rejects.toMatchObject({
+          statusCode: 409,
+          code: 'BOOKING_CONFLICT',
+          message: 'Booking clashed with another request, please try again',
+        });
+        // Time for the booking to lock a1 and start waiting for a2.
+        await setTimeout(300);
+        await tx.$queryRaw`
+          SELECT seat_id FROM show_seats
+          WHERE show_id = ${showId}::uuid AND seat_id = ${a1}::uuid
+          FOR UPDATE
+        `;
+        await bookingRejects;
+      });
+
+      await expect(bookingIdsForShow()).resolves.toHaveProperty('size', 0);
+      await expect(showSeat(a1)).resolves.toMatchObject({ status: 'available', version: 0 });
+    });
   });
 });

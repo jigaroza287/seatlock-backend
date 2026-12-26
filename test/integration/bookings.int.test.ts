@@ -15,7 +15,7 @@ const missingId = '019a0000-0000-7000-8000-000000000999';
 const priceMinor = 50_000;
 
 // Every strategy must give the same single-call behaviour; they differ only under concurrency.
-const strategyNames = ['naive', 'pessimistic'] as const;
+const strategyNames = ['naive', 'pessimistic', 'optimistic'] as const;
 
 // Parent rows are setup, not under test, so they go straight through Prisma.
 // Each screen gets A1 to A3; ids come back in seat number order.
@@ -109,6 +109,15 @@ describe.each(strategyNames)('%s booking strategy integration', (name) => {
       bookingId: null,
       heldUntil: null,
     });
+  });
+
+  // Only optimistic relies on version, so only it has to bump it.
+  it.runIf(name === 'optimistic')('bumps the version of the booked seats only', async () => {
+    await strategy.book(showId, [a1, a2], 'alice');
+
+    await expect(showSeat(a1)).resolves.toMatchObject({ version: 1 });
+    await expect(showSeat(a2)).resolves.toMatchObject({ version: 1 });
+    await expect(showSeat(a3)).resolves.toMatchObject({ version: 0 });
   });
 
   // created_at and held_until both use now(), which is fixed for the whole transaction.
