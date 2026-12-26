@@ -228,6 +228,25 @@ describe('toAppError', () => {
     });
   });
 
+  describe('deadlock (40P01)', () => {
+    // P2010 is raw SQL, P2034 is the query API.
+    it.each(['P2010', 'P2034'])('returns 409 for %s', (code) => {
+      const error = prismaError(code, { originalCode: '40P01' });
+
+      expect(toAppError(error, 'Booking', 'create')).toMatchObject({
+        statusCode: 409,
+        code: 'BOOKING_CONFLICT',
+        message: 'Booking clashed with another request, please try again',
+      });
+    });
+
+    it('returns a serialization failure (40001) unchanged', () => {
+      const error = prismaError('P2034', { originalCode: '40001' });
+
+      expect(toAppError(error, 'Booking', 'create')).toBe(error);
+    });
+  });
+
   describe('errors that Zod should have caught', () => {
     it.each([
       { code: 'P2011', sqlState: '23502' },

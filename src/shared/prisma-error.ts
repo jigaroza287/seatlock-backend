@@ -99,6 +99,11 @@ function validationError(details?: FieldError[]): AppError {
   return new AppError(400, 'VALIDATION_ERROR', 'Invalid request', details);
 }
 
+// 40P01 deadlock_detected: Postgres rolled this transaction back so the other one could finish.
+function deadlockConflict(entity: string): AppError {
+  return AppError.conflict(entity, `${entity} clashed with another request, please try again`);
+}
+
 function exclusionConflict(entity: string, constraint: string): AppError {
   const message = EXCLUSION_MESSAGES[constraint] ?? `${entity} conflicts with an existing row`;
   return AppError.conflict(entity, message);
@@ -152,9 +157,17 @@ export function toAppError(err: unknown, entity: string, operation: Operation): 
     }
 
     // Raw SQL ($queryRaw, $executeRaw): Prisma wraps every database error in P2010.
-    // Only the exclusion constraint is expected here; anything else stays a 500.
+    // Only the exclusion constraint and a deadlock are expected here; anything else stays a 500.
     case 'P2010': {
-      return info.sqlState === '23P01' ? exclusionConflict(entity, constraint) : err;
+      if (info.sqlState === '23P01') {
+        return exclusionConflict(entity, constraint);
+      }
+      return info.sqlState === '40P01' ? deadlockConflict(entity) : err;
+    }
+
+    // Query API: Prisma uses P2034 for both 40P01 and 40001. 40001 has no mapping, so it stays a 500.
+    case 'P2034': {
+      return info.sqlState === '40P01' ? deadlockConflict(entity) : err;
     }
 
     // Postgres errors without a Prisma code, e.g. 23514 check_violation
