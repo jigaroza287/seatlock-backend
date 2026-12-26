@@ -13,17 +13,18 @@ In `pg`, the error object carries `code`, `constraint`, `table` and `detail`.
 
 ## Summary
 
-| SQLSTATE | Name                        | When                                         | HTTP    | API code                |
-| -------- | --------------------------- | -------------------------------------------- | ------- | ----------------------- |
-| `23505`  | unique_violation            | Row already exists                           | **409** | `<ENTITY>_CONFLICT`     |
-| `23503`  | foreign_key_violation       | Insert or update points to a missing parent  | **400** | `VALIDATION_ERROR`      |
-| `23503`  | foreign_key_violation       | Same, parent id comes from the URL path      | **404** | `<PARENT>_NOT_FOUND`    |
-| `23001`  | restrict_violation          | Delete blocked by `ON DELETE RESTRICT`       | **409** | `<ENTITY>_CONFLICT`     |
-| `23P01`  | exclusion_violation         | Row overlaps another, e.g. two shows         | **409** | `<ENTITY>_CONFLICT`     |
-| `23514`  | check_violation             | Value breaks a CHECK (Zod gap)               | **400** | `VALIDATION_ERROR`      |
-| `23502`  | not_null_violation          | Required column missing (Zod gap)            | **400** | `VALIDATION_ERROR`      |
-| `22P02`  | invalid_text_representation | Bad input for a type, e.g. `'abc'` as a uuid | **400** | `VALIDATION_ERROR`      |
-| other    | anything else               | Unexpected                                   | **500** | `INTERNAL_SERVER_ERROR` |
+| SQLSTATE | Name                        | When                                          | HTTP    | API code                |
+| -------- | --------------------------- | --------------------------------------------- | ------- | ----------------------- |
+| `23505`  | unique_violation            | Row already exists                            | **409** | `<ENTITY>_CONFLICT`     |
+| `23503`  | foreign_key_violation       | Insert or update points to a missing parent   | **400** | `VALIDATION_ERROR`      |
+| `23503`  | foreign_key_violation       | Same, parent id comes from the URL path       | **404** | `<PARENT>_NOT_FOUND`    |
+| `23001`  | restrict_violation          | Delete blocked by `ON DELETE RESTRICT`        | **409** | `<ENTITY>_CONFLICT`     |
+| `23P01`  | exclusion_violation         | Row overlaps another, e.g. two shows          | **409** | `<ENTITY>_CONFLICT`     |
+| `23514`  | check_violation             | Value breaks a CHECK (Zod gap)                | **400** | `VALIDATION_ERROR`      |
+| `23502`  | not_null_violation          | Required column missing (Zod gap)             | **400** | `VALIDATION_ERROR`      |
+| `22P02`  | invalid_text_representation | Bad input for a type, e.g. `'abc'` as a uuid  | **400** | `VALIDATION_ERROR`      |
+| `40P01`  | deadlock_detected           | Two transactions waited on each other's locks | **409** | `<ENTITY>_CONFLICT`     |
+| other    | anything else               | Unexpected                                    | **500** | `INTERNAL_SERVER_ERROR` |
 
 ## Rules
 
@@ -101,9 +102,19 @@ Show create writes `show_seats`, so `show_seats_seat_id_fkey` fires on deleting 
 
 `shows_no_overlap` is `EXCLUDE USING gist (screen_id WITH =, tstzrange(starts_at, ends_at) WITH &&)`. The range is half-open, so back-to-back shows pass. Two shows with the same `startsAt` can hit `shows_screen_id_starts_at_key` (23505) instead; both return 409.
 
-**Prisma code depends on the query type.** Through the query API (`show.create`, `show.update`), 23P01 has no Prisma code and arrives as `P2039`. Through raw SQL (`$executeRaw`, `$queryRaw`), Prisma wraps every database error in `P2010`. `toAppError` maps 23P01 under both. Any other `P2010` stays a 500.
+**Prisma code depends on the query type.** Through the query API (`show.create`, `show.update`), 23P01 has no Prisma code and arrives as `P2039`. Through raw SQL (`$executeRaw`, `$queryRaw`), Prisma wraps every database error in `P2010`. `toAppError` maps 23P01 under both. Any other `P2010` stays a 500, except a [deadlock](#40p01-deadlock_detected--409).
 
 The adapter gives no `constraint` field for 23P01, so the name is read from the message, as for 23514.
+
+### 40P01 deadlock_detected → 409
+
+Not a constraint. Two transactions each hold a row the other needs, so Postgres rolls one back and lets the other finish. The rolled-back request saved nothing, so the client can safely try again.
+
+Message: `<Entity> clashed with another request, please try again`.
+
+Rows are locked in `seat_id` order to avoid this. The `optimistic` booking strategy can't fully guarantee that order inside its single `UPDATE`, so this mapping is its backstop.
+
+Raw SQL arrives as `P2010`, the query API as `P2034`. Prisma also uses `P2034` for `40001` (serialization failure), which stays a 500.
 
 ### 23514 check_violation → 400
 

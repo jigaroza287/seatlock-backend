@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createBookingStrategy } from '../booking-strategy.factory.js';
 import { NaiveBookingStrategy } from '../naive.strategy.js';
+import { OptimisticBookingStrategy } from '../optimistic.strategy.js';
 import { PessimisticBookingStrategy } from '../pessimistic.strategy.js';
 
 // The factory passes the real Prisma client in; it is never called here.
@@ -13,5 +14,9 @@ describe('createBookingStrategy', () => {
 
   it('returns the pessimistic strategy for "pessimistic"', () => {
     expect(createBookingStrategy('pessimistic')).toBeInstanceOf(PessimisticBookingStrategy);
+  });
+
+  it('returns the optimistic strategy for "optimistic"', () => {
+    expect(createBookingStrategy('optimistic')).toBeInstanceOf(OptimisticBookingStrategy);
   });
 });

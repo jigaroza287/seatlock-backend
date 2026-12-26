@@ -344,7 +344,7 @@ A booking reserves 1 to 10 seats of one show for one customer. It starts as `pen
 - Create returns a `Location` header: `/api/bookings/:id`.
 - All or nothing: if any seat can't be reserved, no seat is reserved and no booking is saved.
 - A seat can be booked when it's `available` in the [seat map](#show-seat-map): free, or reserved with an expired hold.
-- `BOOKING_STRATEGY` picks how the server handles concurrent requests for the same seat. The request and response are the same for every strategy. `pessimistic` (the default) locks the requested seats with `SELECT ... FOR UPDATE`, so concurrent requests for a seat wait their turn and all but one get 409. `naive` has no protection on purpose and can double-book under load; it exists to prove the problem.
+- `BOOKING_STRATEGY` picks how the server handles concurrent requests for the same seat. The request and response are the same for every strategy. `pessimistic` (the default) locks the requested seats with `SELECT ... FOR UPDATE`, so concurrent requests for a seat wait their turn and all but one get 409. `optimistic` takes no lock when it reads the seats; it reserves them only if their `version` hasn't changed since the read, and returns 409 otherwise. `naive` has no protection on purpose and can double-book under load; it exists to prove the problem.
 
 #### Cancel
 
