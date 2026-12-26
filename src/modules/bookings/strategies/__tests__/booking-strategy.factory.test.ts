@@ -3,6 +3,7 @@ import { createBookingStrategy } from '../booking-strategy.factory.js';
 import { NaiveBookingStrategy } from '../naive.strategy.js';
 import { OptimisticBookingStrategy } from '../optimistic.strategy.js';
 import { PessimisticBookingStrategy } from '../pessimistic.strategy.js';
+import { SerializableBookingStrategy } from '../serializable.strategy.js';
 
 // The factory passes the real Prisma client in; it is never called here.
 vi.mock('../../../../db/prisma.js', () => ({ prisma: {} }));
@@ -18,5 +19,9 @@ describe('createBookingStrategy', () => {
 
   it('returns the optimistic strategy for "optimistic"', () => {
     expect(createBookingStrategy('optimistic')).toBeInstanceOf(OptimisticBookingStrategy);
+  });
+
+  it('returns the serializable strategy for "serializable"', () => {
+    expect(createBookingStrategy('serializable')).toBeInstanceOf(SerializableBookingStrategy);
   });
 });
