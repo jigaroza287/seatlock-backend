@@ -62,6 +62,9 @@ Every list endpoint accepts these, plus its own filters.
 | 404  | `ROUTE_NOT_FOUND`       | No route matches the method and path                                                                                                                                   |
 | 409  | `<ENTITY>_CONFLICT`     | Unique constraint hit, shows would overlap, show on a screen with no seats, delete blocked by dependent rows, a seat to book is taken, or a booking that can't be paid |
 | 500  | `INTERNAL_SERVER_ERROR` | Unexpected error                                                                                                                                                       |
+| 503  | `SERVICE_UNAVAILABLE`   | Transient failure: no free database connection, a timeout, a deadlock, or a booking that kept losing races                                                             |
+
+A 503 has a `Retry-After` header with the seconds to wait before sending the same request again. A 409 has none: it is a business conflict, and repeating the request doesn't resolve it.
 
 `<ENTITY>` is one of `EVENT`, `VENUE`, `SCREEN`, `SEAT`, `SHOW`, `BOOKING`, `PAYMENT`.
 
@@ -335,16 +338,16 @@ A booking reserves 1 to 10 seats of one show for one customer. It starts as `pen
 
 ### Booking endpoints
 
-| Method | Path                          | Body                       | Success                 | Error                                                                                                           |
-| ------ | ----------------------------- | -------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
-| POST   | `/api/shows/:showId/bookings` | `{ seatIds, customerRef }` | 201 + created booking   | 400 invalid body or id, or a seat that is not part of the show, 404 show not found, 409 a seat is not available |
-| GET    | `/api/bookings/:id`           |                            | 200 + booking           | 400 invalid id, 404 booking not found                                                                           |
-| POST   | `/api/bookings/:id/cancel`    |                            | 200 + cancelled booking | 400 invalid id, 404 booking not found, 409 booking is `expired`, or its hold has passed                         |
+| Method | Path                          | Body                       | Success                 | Error                                                                                                                                             |
+| ------ | ----------------------------- | -------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/api/shows/:showId/bookings` | `{ seatIds, customerRef }` | 201 + created booking   | 400 invalid body or id, or a seat that is not part of the show, 404 show not found, 409 a seat is not available, 503 transient failure, try again |
+| GET    | `/api/bookings/:id`           |                            | 200 + booking           | 400 invalid id, 404 booking not found                                                                                                             |
+| POST   | `/api/bookings/:id/cancel`    |                            | 200 + cancelled booking | 400 invalid id, 404 booking not found, 409 booking is `expired`, or its hold has passed                                                           |
 
 - Create returns a `Location` header: `/api/bookings/:id`.
 - All or nothing: if any seat can't be reserved, no seat is reserved and no booking is saved.
 - A seat can be booked when it's `available` in the [seat map](#show-seat-map): free, or reserved with an expired hold.
-- `BOOKING_STRATEGY` picks how the server handles concurrent requests for the same seat. The request and response are the same for every strategy. `pessimistic` (the default) locks the requested seats with `SELECT ... FOR UPDATE`, so concurrent requests for a seat wait their turn and all but one get 409. `optimistic` takes no lock when it reads the seats; it reserves them only if their `version` hasn't changed since the read, and returns 409 otherwise. `naive` has no protection on purpose and can double-book under load; it exists to prove the problem.
+- `BOOKING_STRATEGY` picks how the server handles concurrent requests for the same seat. The request and response are the same for every strategy. `pessimistic` (the default) locks the requested seats with `SELECT ... FOR UPDATE`, so concurrent requests for a seat wait their turn and all but one get 409. `optimistic` takes no lock when it reads the seats; it reserves them only if their `version` hasn't changed since the read, and returns 409 otherwise. `serializable` runs the booking at the Serializable isolation level and retries up to 3 times when Postgres detects a race; a retry that finds the seat taken returns 409, and running out of retries returns 503. `naive` has no protection on purpose and can double-book under load; it exists to prove the problem.
 
 #### Cancel
 

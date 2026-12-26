@@ -23,11 +23,14 @@ In `pg`, the error object carries `code`, `constraint`, `table` and `detail`.
 | `23514`  | check_violation             | Value breaks a CHECK (Zod gap)                | **400** | `VALIDATION_ERROR`      |
 | `23502`  | not_null_violation          | Required column missing (Zod gap)             | **400** | `VALIDATION_ERROR`      |
 | `22P02`  | invalid_text_representation | Bad input for a type, e.g. `'abc'` as a uuid  | **400** | `VALIDATION_ERROR`      |
-| `40P01`  | deadlock_detected           | Two transactions waited on each other's locks | **409** | `<ENTITY>_CONFLICT`     |
+| `40P01`  | deadlock_detected           | Two transactions waited on each other's locks | **503** | `SERVICE_UNAVAILABLE`   |
+| `40001`  | serialization_failure       | Lost a race at Serializable, retries used up  | **503** | `SERVICE_UNAVAILABLE`   |
+| `P2028`  | (Prisma, not a SQLSTATE)    | No free connection, or transaction timed out  | **503** | `SERVICE_UNAVAILABLE`   |
 | other    | anything else               | Unexpected                                    | **500** | `INTERNAL_SERVER_ERROR` |
 
 ## Rules
 
+- **409 is a business conflict, 503 is a transient failure.** A 409 says the request can't succeed as things stand, e.g. the seat is taken. A 503 carries `Retry-After: 1` and says the same request may succeed if sent again.
 - **Map by constraint name, not only by code.** The name decides the entity and the field in the message.
 - **23503 only means "missing parent" here.** Every FK has an explicit `ON DELETE` rule, so a blocked delete returns `23001`, never `23503`. A new FK left at the default `NO ACTION` would break this: a blocked delete would return `23503` and map to 400 instead of 409.
 - **Parent id in the URL path is a 404, not a 400.** For nested routes such as `POST /venues/:id/screens`, a missing venue is `VENUE_NOT_FOUND`. A missing id in the request body is a 400.
@@ -102,19 +105,25 @@ Show create writes `show_seats`, so `show_seats_seat_id_fkey` fires on deleting 
 
 `shows_no_overlap` is `EXCLUDE USING gist (screen_id WITH =, tstzrange(starts_at, ends_at) WITH &&)`. The range is half-open, so back-to-back shows pass. Two shows with the same `startsAt` can hit `shows_screen_id_starts_at_key` (23505) instead; both return 409.
 
-**Prisma code depends on the query type.** Through the query API (`show.create`, `show.update`), 23P01 has no Prisma code and arrives as `P2039`. Through raw SQL (`$executeRaw`, `$queryRaw`), Prisma wraps every database error in `P2010`. `toAppError` maps 23P01 under both. Any other `P2010` stays a 500, except a [deadlock](#40p01-deadlock_detected--409).
+**Prisma code depends on the query type.** Through the query API (`show.create`, `show.update`), 23P01 has no Prisma code and arrives as `P2039`. Through raw SQL (`$executeRaw`, `$queryRaw`), Prisma wraps every database error in `P2010`. `toAppError` maps 23P01 under both. Any other `P2010` stays a 500, except a [transient failure](#transient-failures--503).
 
 The adapter gives no `constraint` field for 23P01, so the name is read from the message, as for 23514.
 
-### 40P01 deadlock_detected → 409
+### Transient failures → 503
 
-Not a constraint. Two transactions each hold a row the other needs, so Postgres rolls one back and lets the other finish. The rolled-back request saved nothing, so the client can safely try again.
+Not constraints. The transaction was rolled back and nothing was saved, so the client can send the request again. The response has code `SERVICE_UNAVAILABLE`, the header `Retry-After: 1` and the message `Service is busy, please try again`.
 
-Message: `<Entity> clashed with another request, please try again`.
+| Code    | Cause                                                                                       | Retried by the server       |
+| ------- | ------------------------------------------------------------------------------------------- | --------------------------- |
+| `40P01` | Two transactions each hold a row the other needs, so Postgres rolls one back                | `serializable` booking only |
+| `40001` | At Serializable, the transaction can't be ordered safely with one that ran at the same time | `serializable` booking only |
+| `P2028` | The pool had no free connection in time, or the transaction ran past its timeout            | No                          |
 
-Rows are locked in `seat_id` order to avoid this. The `optimistic` booking strategy can't fully guarantee that order inside its single `UPDATE`, so this mapping is its backstop.
+**Retries.** The `serializable` booking strategy runs the whole transaction again, up to 3 times, with a random 10 to 50 ms wait before each retry. A client sees a 503 only when the last attempt fails too. The other strategies don't retry.
 
-Raw SQL arrives as `P2010`, the query API as `P2034`. Prisma also uses `P2034` for `40001` (serialization failure), which stays a 500.
+**Deadlocks.** Rows are locked in `seat_id` order to avoid them. The `optimistic` booking strategy can't fully guarantee that order inside its single `UPDATE`, so this mapping is its backstop.
+
+**`40001` and `40P01` arrive in three shapes.** Raw SQL gives `P2010` and the query API gives `P2034`. A failed `COMMIT` is not wrapped by Prisma: the adapter's own `DriverAdapterError` is thrown, with the SQLSTATE in `cause.originalCode`. `isRetryable()` checks the SQLSTATE, so it covers all three.
 
 ### 23514 check_violation → 400
 

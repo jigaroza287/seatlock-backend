@@ -74,9 +74,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-// The pg adapter keeps the original Postgres error under meta.driverAdapterError.cause.
-function readDbError(err: Prisma.PrismaClientKnownRequestError): DbErrorInfo {
-  const adapterError = err.meta?.['driverAdapterError'];
+// A failed query arrives as a Prisma error with the adapter error under meta.driverAdapterError.
+// A failed COMMIT is not wrapped: the adapter error itself is thrown.
+function readAdapterError(err: unknown): unknown {
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    return err.meta?.['driverAdapterError'];
+  }
+  return err instanceof Error && err.name === 'DriverAdapterError' ? err : undefined;
+}
+
+// The pg adapter keeps the original Postgres error under the adapter error's cause.
+function readDbError(err: unknown): DbErrorInfo {
+  const adapterError = readAdapterError(err);
   if (!isRecord(adapterError) || !isRecord(adapterError['cause'])) {
     return {};
   }
@@ -99,9 +108,8 @@ function validationError(details?: FieldError[]): AppError {
   return new AppError(400, 'VALIDATION_ERROR', 'Invalid request', details);
 }
 
-// 40P01 deadlock_detected: Postgres rolled this transaction back so the other one could finish.
-function deadlockConflict(entity: string): AppError {
-  return AppError.conflict(entity, `${entity} clashed with another request, please try again`);
+function transientFailure(): AppError {
+  return AppError.unavailable('Service is busy, please try again');
 }
 
 function exclusionConflict(entity: string, constraint: string): AppError {
@@ -116,12 +124,23 @@ function warnZodGap(entity: string, info: DbErrorInfo): void {
   );
 }
 
+// 40001 serialization_failure, 40P01 deadlock_detected: Postgres rolled the transaction back, so
+// running the whole transaction again is safe. Checks the SQLSTATE because the Prisma code varies:
+// P2010 for raw SQL, P2034 for the query API, none for a failed COMMIT.
+export function isRetryable(err: unknown): boolean {
+  const { sqlState } = readDbError(err);
+  return sqlState === '40001' || sqlState === '40P01';
+}
+
 /**
  * Converts a Prisma error into an AppError.
  * Returns the original error when there is no mapping, so the error middleware sends a 500.
  * Usage: `catch (err) { throw toAppError(err, 'Event', 'create'); }`
  */
 export function toAppError(err: unknown, entity: string, operation: Operation): unknown {
+  if (isRetryable(err)) {
+    return transientFailure();
+  }
   if (!(err instanceof Prisma.PrismaClientKnownRequestError)) {
     return err;
   }
@@ -157,17 +176,14 @@ export function toAppError(err: unknown, entity: string, operation: Operation): 
     }
 
     // Raw SQL ($queryRaw, $executeRaw): Prisma wraps every database error in P2010.
-    // Only the exclusion constraint and a deadlock are expected here; anything else stays a 500.
+    // Only the exclusion constraint is expected here; anything else stays a 500.
     case 'P2010': {
-      if (info.sqlState === '23P01') {
-        return exclusionConflict(entity, constraint);
-      }
-      return info.sqlState === '40P01' ? deadlockConflict(entity) : err;
+      return info.sqlState === '23P01' ? exclusionConflict(entity, constraint) : err;
     }
 
-    // Query API: Prisma uses P2034 for both 40P01 and 40001. 40001 has no mapping, so it stays a 500.
-    case 'P2034': {
-      return info.sqlState === '40P01' ? deadlockConflict(entity) : err;
+    // No free connection in time to start the transaction, or it ran past its timeout.
+    case 'P2028': {
+      return transientFailure();
     }
 
     // Postgres errors without a Prisma code, e.g. 23514 check_violation

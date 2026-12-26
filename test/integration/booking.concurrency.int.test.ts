@@ -5,7 +5,10 @@ import { bookingRepository } from '../../src/modules/bookings/bookings.repositor
 import type { Booking, IBookingStrategy } from '../../src/modules/bookings/bookings.type.js';
 import { createBookingStrategy } from '../../src/modules/bookings/strategies/booking-strategy.factory.js';
 import { eventInput } from '../../src/modules/events/__tests__/events.fixtures.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
 import { AppError } from '../../src/shared/app-error.js';
+import { toAppError } from '../../src/shared/prisma-error.js';
+import { withRetry } from '../../src/shared/with-retry.js';
 
 // Concurrency harness: many customers race for one seat at the same moment.
 // Each strategy gets one test that builds it with the factory and hands it to runRace.
@@ -55,8 +58,8 @@ describe('booking strategies under concurrency', () => {
   });
 
   // Fires CALLS bookings for the same seat at once, each with its own customerRef.
-  // Every rejection must be a 409: a pool timeout (P2028) or any other error is a broken run,
-  // not a correct rejection. Listing them, not just counting, puts the errors in the output.
+  // Every rejection must be a 409: a 503 (pool timeout, or retries used up) or any other error is
+  // a broken run, not a correct rejection. Listing them, not just counting, puts the errors in the output.
   async function runRace(strategy: IBookingStrategy): Promise<RaceResult> {
     const results = await Promise.allSettled(
       Array.from({ length: CALLS }, (_, i) => strategy.book(showId, [seatId], `customer-${i}`))
@@ -141,6 +144,83 @@ describe('booking strategies under concurrency', () => {
     // version 1: exactly one write reached the seat.
     const seat = await findShowSeat();
     expect(seat).toMatchObject({ status: 'reserved', bookingId: winner?.id, version: 1 });
+  });
+
+  // Same reads and writes as naive. The first UPDATE wins; the other 9 of the first wave fail with
+  // 40001, retry on a new snapshot, see "reserved" and get 409.
+  it(`serializable: books the seat exactly once when ${CALLS} customers race`, async () => {
+    let retries = 0;
+    const strategy = createBookingStrategy('serializable', {
+      raceDelayMs: RACE_DELAY_MS,
+      onRetry: () => {
+        retries += 1;
+      },
+    });
+
+    const { successes, conflicts } = await runRace(strategy);
+
+    // Kept for ADR-003, which compares the strategies.
+    console.log(`serializable: ${retries} retries for ${CALLS} calls`);
+
+    expect(successes).toHaveLength(1);
+    expect(conflicts).toBe(CALLS - 1);
+    // 0 would mean the calls never overlapped, so the test proved nothing.
+    expect(retries).toBeGreaterThan(0);
+
+    const [winner] = successes;
+    await expect(bookingIdsForShow()).resolves.toEqual(new Set([winner?.id]));
+
+    const seat = await findShowSeat();
+    expect(seat).toMatchObject({ status: 'reserved', bookingId: winner?.id });
+  });
+
+  // Write skew: each transaction reads the row the other one writes. The inner one commits first,
+  // so Postgres can only fail the outer one at its COMMIT, after all its statements succeeded.
+  describe('40001 raised by COMMIT', () => {
+    const serializable = { isolationLevel: Prisma.TransactionIsolationLevel.Serializable };
+
+    async function renameShowSubjects(clash: boolean): Promise<void> {
+      await prisma.$transaction(async (outer) => {
+        await outer.venue.findMany();
+        await outer.event.updateMany({ data: { title: 'Outer' } });
+
+        if (clash) {
+          await prisma.$transaction(async (inner) => {
+            await inner.event.findMany();
+            await inner.venue.updateMany({ data: { name: 'Inner' } });
+          }, serializable);
+        }
+      }, serializable);
+    }
+
+    it('is mapped to a 503', async () => {
+      const error: unknown = await renameShowSubjects(true).catch((err: unknown) => err);
+
+      // Pins the shape: if Prisma starts wrapping COMMIT errors, this fails first.
+      expect(error).toMatchObject({
+        name: 'DriverAdapterError',
+        cause: { originalCode: '40001' },
+      });
+      expect(toAppError(error, 'Booking', 'create')).toMatchObject({
+        statusCode: 503,
+        retryAfterSeconds: 1,
+      });
+    });
+
+    it('is retried', async () => {
+      let attempts = 0;
+
+      await withRetry(
+        () => {
+          attempts += 1;
+          return renameShowSubjects(attempts === 1);
+        },
+        { retries: 3 }
+      );
+
+      expect(attempts).toBe(2);
+      await expect(prisma.event.findFirstOrThrow()).resolves.toMatchObject({ title: 'Outer' });
+    });
   });
 
   describe('optimistic with several seats', () => {
@@ -236,7 +316,7 @@ describe('booking strategies under concurrency', () => {
     // Forces a real 40P01: another transaction holds a2 and asks for a1 while the booking holds a1
     // and waits for a2. The booking started waiting first, so Postgres' deadlock check (after 1 s)
     // runs in its session first and rolls it back.
-    it('returns 409 when Postgres rolls the booking back to break a deadlock', async () => {
+    it('returns 503 when Postgres rolls the booking back to break a deadlock', async () => {
       const strategy = createBookingStrategy('optimistic');
 
       await prisma.$transaction(async (tx) => {
@@ -248,9 +328,9 @@ describe('booking strategies under concurrency', () => {
         const bookingRejects = expect(
           strategy.book(showId, [a1, a2], 'alice')
         ).rejects.toMatchObject({
-          statusCode: 409,
-          code: 'BOOKING_CONFLICT',
-          message: 'Booking clashed with another request, please try again',
+          statusCode: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          retryAfterSeconds: 1,
         });
         // Time for the booking to lock a1 and start waiting for a2.
         await setTimeout(300);

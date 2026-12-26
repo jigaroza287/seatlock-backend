@@ -15,7 +15,7 @@ const missingId = '019a0000-0000-7000-8000-000000000999';
 const priceMinor = 50_000;
 
 // Every strategy must give the same single-call behaviour; they differ only under concurrency.
-const strategyNames = ['naive', 'pessimistic', 'optimistic'] as const;
+const strategyNames = ['naive', 'pessimistic', 'optimistic', 'serializable'] as const;
 
 // Parent rows are setup, not under test, so they go straight through Prisma.
 // Each screen gets A1 to A3; ids come back in seat number order.
